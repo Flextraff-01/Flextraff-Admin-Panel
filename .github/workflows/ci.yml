@@ -1,0 +1,46 @@
+name: Admin Panel CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: Panel_Frontend/flextraff_frontend
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # matches Vercel project setting
+          cache: npm
+          cache-dependency-path: Panel_Frontend/flextraff_frontend/package-lock.json
+
+      - run: npm ci
+
+      # Informational until existing lint errors are cleaned up; flip to blocking later
+      - name: Lint
+        run: npm run lint
+        continue-on-error: true
+
+      # Guard the architecture: the browser must never talk to Supabase directly
+      - name: No direct database access from the browser
+        run: |
+          if grep -rnE "@supabase/|createClient\(|SUPABASE" src; then
+            echo "::error::Direct Supabase usage found in the frontend. Add a backend endpoint instead."
+            exit 1
+          fi
+
+      - name: Build
+        run: npm run build
+        env:
+          VITE_API_BASE: https://flextraff-backend-production-186c.up.railway.app
