@@ -2,9 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import logo from "../../assets/flextraff_logo.png";
 
-const API_URL = import.meta.env.DEV
-  ? "http://localhost:8001"
-  : "https://flextraff-backend-production-186c.up.railway.app";
+import { API_BASE as API_URL } from "../../lib/apiClient";
 
 export default function Login() {
   const [user, setUser] = useState("");
@@ -36,6 +34,7 @@ export default function Login() {
     // 2FA verify required
     if (data.requires_2fa) {
       localStorage.setItem("temp_username", data.username);
+      localStorage.setItem("pre_2fa_token", data.pre_2fa_token);   
       navigate("/verify-2fa");
       return;
     }

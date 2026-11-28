@@ -11,7 +11,7 @@ import {
   Pie,
   Cell,
 } from "recharts";
-import supabase from "../../lib/supabaseClient";
+import { api } from "../../lib/apiClient";
 import Sidebar from "../../components/layout/Sidebar";
 
 export default function Dashboard({ darkMode, toggleDarkMode }) {
@@ -35,28 +35,22 @@ export default function Dashboard({ darkMode, toggleDarkMode }) {
   }, [junctionFilter]);
 
   async function fetchJunctionList() {
-    const { data } = await supabase
-      .from("traffic_junctions")
-      .select("id,junction_name")
-      .order("id");
-    if (data) setJunctions(data);
+    let data = [];
+    try {
+      data = await api.listJunctions();
+    } catch (err) {
+      console.error(err);
+    }
+    setJunctions(data);
     if (data && data.length && !junctionFilter) setJunctionFilter(data[0].id);
   }
 
   async function fetchRecentData() {
   // get last 500 vehicle detections (optional filter by junction)
-  let query = supabase
-    .from("vehicle_detections")
-    .select("*")
-    .order("detection_timestamp", { ascending: false })
-    .limit(500);
-
-  if (junctionFilter) {
-    query = query.eq("junction_id", junctionFilter);
-  }
-
-  const { data: detections, error } = await query;
-  if (error) {
+  let detections;
+  try {
+    detections = await api.listDetections({ junctionId: junctionFilter || undefined, limit: 500 });
+  } catch (error) {
     console.error(error);
     return;
   }
@@ -78,16 +72,12 @@ export default function Dashboard({ darkMode, toggleDarkMode }) {
 
   // ✅ Only query traffic_cycles if junctionFilter exists
   if (junctionFilter) {
-    const { data: cycles, error: cycleErr } = await supabase
-      .from("traffic_cycles")
-      .select("*")
-      .eq("junction_id", junctionFilter)
-      .order("id", { ascending: false })
-      .limit(1);
-
-    if (cycleErr) console.error(cycleErr);
-
-    const cycle = cycles?.[0];
+    let cycle = null;
+    try {
+      cycle = await api.latestCycle(junctionFilter);
+    } catch (cycleErr) {
+      console.error(cycleErr);
+    }
     if (cycle?.total_cycle_time) {
       const green = [
         cycle.lane_1_green_time || 0,
@@ -112,13 +102,8 @@ export default function Dashboard({ darkMode, toggleDarkMode }) {
     ]);
   }
 
-  const { data: logsData } = await supabase
-    .from("vehicle_detections")
-    .select("detection_timestamp, lane_number, vehicle_type")
-    .order("detection_timestamp", { ascending: false })
-    .limit(10);
-
-  setLogs(logsData || []);
+  // newest 10 of the detections already fetched for the current filter
+  setLogs((detections || []).slice(0, 10));
 }
 
 

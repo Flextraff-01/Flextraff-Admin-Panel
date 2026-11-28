@@ -2,9 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom"; 
 
 
-const API_URL = import.meta.env.DEV
-  ? "http://localhost:8001"
-  : "https://flextraff-backend-production-186c.up.railway.app";
+import { API_BASE as API_URL } from "../../lib/apiClient";
 
 export default function Setup2FA() {
   const [qrCode, setQrCode] = useState("");
@@ -39,23 +37,21 @@ export default function Setup2FA() {
   // =========================================
   const verifyOTP = async () => {
     try {
-      const res = await fetch(
-        `${API_URL}/auth/2fa/verify?code=${otp}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
+      const res = await fetch(`${API_URL}/auth/2fa/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ code: otp }),
+      });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Verification failed");
 
-      if (!res.ok) {
-        throw new Error(data.detail || "Verification failed");
-      }
-
-      navigate("/verify-2fa");
+      localStorage.setItem("access_token", data.access_token);
+      localStorage.setItem("refresh_token", data.refresh_token);
+      localStorage.setItem("user", JSON.stringify(data.user));
+      localStorage.setItem("auth", "true");
+      localStorage.removeItem("temp_token");
+      localStorage.removeItem("temp_username");
+      navigate("/dashboard");     
 
     } catch (err) {
       setError(err.message);

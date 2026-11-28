@@ -3,11 +3,8 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2, Save, Key } from "lucide-react";
 import Sidebar from "../../components/layout/Sidebar";
-import supabase from "../../lib/supabaseClient";
 
-const API_URL = import.meta.env.DEV
-  ? "http://localhost:8001"
-  : "https://flextraff-backend-production-186c.up.railway.app";
+import { api, API_BASE as API_URL } from "../../lib/apiClient";
 
 const ROLES = ["ADMIN", "OPERATOR", "OBSERVER"];
 
@@ -93,11 +90,12 @@ export default function UserDetail({ darkMode, toggleDarkMode }) {
 
   // ── Fetch all junctions ───────────────────────────────────────────────
   const fetchAllJunctions = async () => {
-    const { data } = await supabase
-      .from("traffic_junctions")
-      .select("id, junction_name")
-      .order("id");
-    setAllJunctions(data || []);
+    try {
+      setAllJunctions(await api.listJunctions());
+    } catch (error) {
+      console.error(error);
+      setAllJunctions([]);
+    }
   };
 
   useEffect(() => {
