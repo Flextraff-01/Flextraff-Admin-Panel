@@ -1,6 +1,6 @@
 // src/pages/Scanners.jsx
 import { useEffect, useState } from "react";
-import supabase from "../../lib/supabaseClient";
+import { api } from "../../lib/apiClient";
 import Sidebar from "../../components/layout/Sidebar";
 
 export default function Scanners({ darkMode, toggleDarkMode }) {
@@ -11,16 +11,20 @@ export default function Scanners({ darkMode, toggleDarkMode }) {
   }, []);
 
   async function fetchScanners() {
-    const { data, error } = await supabase.from("scanners").select("*").order("id");
-    if (error) console.error(error);
-    else setScanners(data ?? []);
+    try {
+      setScanners(await api.listScanners());
+    } catch (error) {
+      console.error(error);
+    }
   }
 
   async function toggleScannerStatus(id, currentStatus) {
     const newStatus = currentStatus === "active" ? "inactive" : "active";
-    const { error } = await supabase.from("scanners").update({ status: newStatus }).eq("id", id);
-    if (error) {
+    try {
+      await api.setScannerStatus(id, newStatus);
+    } catch (error) {
       console.error(error);
+      alert(error.message);
       return;
     }
     fetchScanners();

@@ -1,11 +1,8 @@
 // src/pages/CreateUser.jsx
 import { useState, useEffect } from "react";
 import Sidebar from "../../components/layout/Sidebar";
-import supabase from "../../lib/supabaseClient";
 
-const API_URL = import.meta.env.DEV
-  ? "http://localhost:8001"
-  : "https://flextraff-backend-production-186c.up.railway.app";
+import { api, API_BASE as API_URL } from "../../lib/apiClient";
 
 export default function CreateUser({ darkMode, toggleDarkMode }) {
   const [form, setForm] = useState({
@@ -23,14 +20,14 @@ export default function CreateUser({ darkMode, toggleDarkMode }) {
   const [success, setSuccess] = useState(null);
   const [serverErr, setServerErr] = useState(null);
 
-  // ── Fetch junctions from Supabase ─────────────────────────────────────
+  // ── Fetch junctions from the backend ──────────────────────────────────
   useEffect(() => {
     async function fetchJunctions() {
-      const { data, error } = await supabase
-        .from("traffic_junctions")
-        .select("id, junction_name")
-        .order("id");
-      if (!error) setJunctions(data || []);
+      try {
+        setJunctions(await api.listJunctions());
+      } catch (error) {
+        console.error(error);
+      }
       setLoadingJ(false);
     }
     fetchJunctions();

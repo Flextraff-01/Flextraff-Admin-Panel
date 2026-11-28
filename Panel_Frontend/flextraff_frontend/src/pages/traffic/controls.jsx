@@ -1,6 +1,6 @@
 // src/pages/Controls.jsx
 import { useEffect, useState } from "react";
-import supabase from "../../lib/supabaseClient";
+import { api } from "../../lib/apiClient";
 import Sidebar from "../../components/layout/Sidebar";
 
 export default function Controls({ darkMode, toggleDarkMode }) {
@@ -15,7 +15,7 @@ export default function Controls({ darkMode, toggleDarkMode }) {
   const [greenTimes, setGreenTimes] = useState({ north: 15, south: 15, east: 15, west: 15 });
   const [error, setError] = useState("");
   const lanes = ["north", "south", "east", "west"];
-  const [existingCycle, setExistingCycle] = useState(null);
+  const [yellowTime, setYellowTime] = useState(5);
   const labelText = darkMode ? "text-yellow-400" : "text-blue-700";
   const inputBg = darkMode ? "bg-gray-800" : "bg-gray-100";
   const inputBorder = darkMode ? "border border-gray-700" : "border border-gray-300";
@@ -32,39 +32,42 @@ export default function Controls({ darkMode, toggleDarkMode }) {
   }, [selectedJunction]);
 
   async function fetchJunctions() {
-    const { data, error } = await supabase.from("traffic_junctions").select("id,junction_name").order("id", { ascending: true });
-    if (error) console.error(error);
-    else setJunctions(data ?? []);
-    if (data && data.length) setSelectedJunction(data[0].id);
+    let data = [];
+    try {
+      data = await api.listJunctions();
+    } catch (err) {
+      console.error(err);
+    }
+    setJunctions(data);
+    if (data.length) setSelectedJunction(data[0].id);
   }
 
   async function loadCycleForJunction(junctionId) {
-    // get latest cycle for junction
-    const { data, error } = await supabase
-      .from("traffic_cycles")
-      .select("*")
-      .eq("junction_id", junctionId)
-      .order("id", { ascending: false })
-      .limit(1);
-
-    if (error) {
-      console.error(error);
+    // current manual + auto config, as read by the MQTT conductor
+    let config;
+    try {
+      config = await api.getControls(junctionId);
+    } catch (err) {
+      console.error(err);
       return;
     }
-    const cycle = data && data.length ? data[0] : null;
-    if (cycle) {
-      setExistingCycle(cycle);
-      setMode(cycle.status === "automatic" ? "automatic" : "manual");
-      setManualCycle(cycle.total_cycle_time ?? 60);
-      setGreenTimes({
-        north: cycle.lane_1_green_time ?? 0,
-        south: cycle.lane_2_green_time ?? 0,
-        east: cycle.lane_3_green_time ?? 0,
-        west: cycle.lane_4_green_time ?? 0,
-      });
-      // We don't try to map algorithm_version here
-    } else {
-      setExistingCycle(null);
+    const manual = config?.manual_config;
+    const auto = config?.auto_config;
+
+    setMode(manual?.is_manual_mode ? "manual" : "automatic");
+    if (auto?.min_time != null) setAutoMinCycle(auto.min_time);
+    if (auto?.max_time != null) setAutoMaxCycle(auto.max_time);
+
+    if (manual) {
+      const times = {
+        north: manual.lane_1_green_time ?? 0,
+        south: manual.lane_2_green_time ?? 0,
+        east: manual.lane_3_green_time ?? 0,
+        west: manual.lane_4_green_time ?? 0,
+      };
+      setGreenTimes(times);
+      setManualCycle(times.north + times.south + times.east + times.west);
+      setYellowTime(manual.yellow_time ?? 5);
     }
   }
 
@@ -104,58 +107,36 @@ export default function Controls({ darkMode, toggleDarkMode }) {
       return;
     }
 
-    if (mode === "automatic") {
-      // save automatic config to traffic_cycles with status 'automatic'
-      const payload = {
-        junction_id: selectedJunction,
-        total_cycle_time: null,
-        lane_1_green_time: null,
-        lane_2_green_time: null,
-        lane_3_green_time: null,
-        lane_4_green_time: null,
-        algorithm_version: `auto-${Date.now()}`,
-        calculation_time_ms: 0,
-        status: "automatic",
-      };
+    if (error) {
+      alert(error);
+      return;
+    }
 
-      try {
-        if (existingCycle && existingCycle.status === "automatic") {
-          await supabase.from("traffic_cycles").update(payload).eq("id", existingCycle.id);
-        } else {
-          await supabase.from("traffic_cycles").insert(payload);
+    try {
+      if (mode === "automatic") {
+        if (autoMinCycle >= autoMaxCycle) {
+          alert("Minimum time must be less than maximum time.");
+          return;
         }
+        await api.setAutoControls(selectedJunction, {
+          min_lane_time: autoMinCycle,
+          max_lane_time: autoMaxCycle,
+        });
         alert(`Automatic mode set with Min: ${autoMinCycle}s, Max: ${autoMaxCycle}s`);
-        loadCycleForJunction(selectedJunction);
-      } catch (err) {
-        console.error(err);
-        alert("Error saving automatic mode");
-      }
-    } else {
-      // manual mode -> save total and lane_# fields
-      const payload = {
-        junction_id: selectedJunction,
-        total_cycle_time: manualCycle,
-        lane_1_green_time: greenTimes.north,
-        lane_2_green_time: greenTimes.south,
-        lane_3_green_time: greenTimes.east,
-        lane_4_green_time: greenTimes.west,
-        algorithm_version: `manual-${Date.now()}`,
-        calculation_time_ms: 0,
-        status: "manual",
-      };
-
-      try {
-        if (existingCycle && existingCycle.status === "manual") {
-          await supabase.from("traffic_cycles").update(payload).eq("id", existingCycle.id);
-        } else {
-          await supabase.from("traffic_cycles").insert(payload);
-        }
+      } else {
+        await api.setManualControls(selectedJunction, {
+          lane_1_green_time: greenTimes.north,
+          lane_2_green_time: greenTimes.south,
+          lane_3_green_time: greenTimes.east,
+          lane_4_green_time: greenTimes.west,
+          yellow_time: yellowTime,
+        });
         alert(`Manual mode set with Cycle: ${manualCycle}s and Greens saved.`);
-        loadCycleForJunction(selectedJunction);
-      } catch (err) {
-        console.error(err);
-        alert("Error saving manual mode");
       }
+      loadCycleForJunction(selectedJunction);
+    } catch (err) {
+      console.error(err);
+      alert(`Error saving ${mode} mode: ${err.message}`);
     }
   };
 
@@ -186,11 +167,11 @@ export default function Controls({ darkMode, toggleDarkMode }) {
           {mode === "automatic" && (
             <>
               <div className="mb-4">
-                <label className={`block mb-1 ${labelText}`}>Minimum Cycle Time (seconds)</label>
+                <label className={`block mb-1 ${labelText}`}>Minimum Lane Green Time (seconds)</label>
                 <input type="number" min="10" value={autoMinCycle} onChange={(e) => setAutoMinCycle(Number(e.target.value))} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`} required />
               </div>
               <div className="mb-4">
-                <label className={`block mb-1 ${labelText}`}>Maximum Cycle Time (seconds)</label>
+                <label className={`block mb-1 ${labelText}`}>Maximum Lane Green Time (seconds)</label>
                 <input type="number" min={autoMinCycle} value={autoMaxCycle} onChange={(e) => setAutoMaxCycle(Number(e.target.value))} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`} required />
               </div>
             </>
@@ -237,13 +218,7 @@ export default function Controls({ darkMode, toggleDarkMode }) {
 
           <button type="submit" className="bg-yellow-500 hover:bg-yellow-600 text-black font-semibold py-3 px-6 rounded-lg transition mt-4">Save Settings</button>
         </form>
-{/* 
-        {existingCycle && (
-          <div className="mt-8 max-w-xl p-4 rounded bg-gray-50 text-sm">
-            <div><strong>Last saved:</strong> {existingCycle.id} — status: {existingCycle.status}</div>
-            <div className="mt-2 text-xs text-gray-600">Algorithm: {existingCycle.algorithm_version}</div>
-          </div>
-        )} */}
+
       </main>
     </div>
   );

@@ -1,6 +1,6 @@
 // src/pages/Logs.jsx
 import { useEffect, useRef, useState } from "react";
-import supabase from "../../lib/supabaseClient";
+import { api, WS_URL } from "../../lib/apiClient";
 import Sidebar from "../../components/layout/Sidebar";
 
 export default function Logs({ darkMode, toggleDarkMode }) {
@@ -9,8 +9,6 @@ export default function Logs({ darkMode, toggleDarkMode }) {
   const [junctions, setJunctions] = useState([]);
   const wsRef = useRef(null);
 
-  // read WS url from env (Vite)
-  const WS_URL = import.meta.env.VITE_WS_URL || (window.location.hostname === "localhost" ? "ws://localhost:3000/ws/logs" : `wss://${window.location.host}/ws/logs`);
 
   useEffect(() => {
     fetchJunctions();
@@ -118,27 +116,31 @@ export default function Logs({ darkMode, toggleDarkMode }) {
   }
 
   async function fetchJunctions() {
-    const { data } = await supabase.from("traffic_junctions").select("id,junction_name").order("id");
-    if (data) setJunctions(data);
+    try {
+      setJunctions(await api.listJunctions());
+    } catch (error) {
+      console.error(error);
+    }
   }
 
   async function fetchLogs() {
-    let q = supabase.from("system_logs").select("*").order("timestamp", { ascending: false }).limit(200);
-    if (junctionFilter) q = q.eq("junction_id", junctionFilter);
-    const { data, error } = await q;
-    if (error) console.error(error);
-    else {
-      // normalize Supabase rows (keep same shape as WS)
-      const normalized = (data ?? []).map(d => ({
-        id: d.id,
-        timestamp: d.timestamp,
-        log_level: d.log_level ?? "INFO",
-        component: d.component ?? "db",
-        message: d.message ?? JSON.stringify(d),
-        junction_id: d.junction_id ?? null,
-      }));
-      setLogs(normalized);
+    let data;
+    try {
+      data = await api.listLogs({ junctionId: junctionFilter || undefined, limit: 200 });
+    } catch (error) {
+      console.error(error);
+      return;
     }
+    // normalize DB rows (keep same shape as WS)
+    const normalized = (data ?? []).map(d => ({
+      id: d.id,
+      timestamp: d.timestamp,
+      log_level: d.log_level ?? "INFO",
+      component: d.component ?? "db",
+      message: d.message ?? JSON.stringify(d),
+      junction_id: d.junction_id ?? null,
+    }));
+    setLogs(normalized);
   }
 
   return (

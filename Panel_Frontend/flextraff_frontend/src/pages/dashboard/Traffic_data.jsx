@@ -1,6 +1,6 @@
 // src/pages/Traffic_data.jsx
 import { useEffect, useState } from "react";
-import supabase from "../../lib/supabaseClient";
+import { api } from "../../lib/apiClient";
 import Sidebar from "../../components/layout/Sidebar";
 
 export default function TrafficData({ darkMode, toggleDarkMode }) {
@@ -16,12 +16,11 @@ export default function TrafficData({ darkMode, toggleDarkMode }) {
 
   async function fetchJunctions() {
     setLoading(true);
-    const { data, error } = await supabase
-      .from("traffic_junctions")
-      .select("*")
-      .order("id", { ascending: false });
-    if (error) console.error(error);
-    else setJunctions(data ?? []);
+    try {
+      setJunctions(await api.listJunctions("full", "desc"));
+    } catch (error) {
+      console.error(error);
+    }
     setLoading(false);
   }
 

@@ -1,9 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-const API_URL = import.meta.env.DEV
-  ? "http://localhost:8001"
-  : "https://flextraff-backend-production-186c.up.railway.app";
+import { API_BASE as API_URL } from "../../lib/apiClient";
 
 export default function Verify2FA() {
   const [otp, setOtp] = useState("");
@@ -17,12 +15,15 @@ export default function Verify2FA() {
     setError("");
 
     try {
-      const res = await fetch(
-        `${API_URL}/auth/2fa/login?username=${username}&code=${otp}`,
-        {
-          method: "POST",
-        }
-      );
+
+      const preToken = localStorage.getItem("pre_2fa_token");
+      if (!preToken) { navigate("/login"); return; }
+
+      const res = await fetch(`${API_URL}/auth/2fa/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pre_2fa_token: preToken, code: otp }),
+      });
 
       const data = await res.json();
 
@@ -36,7 +37,7 @@ export default function Verify2FA() {
       localStorage.setItem("user", JSON.stringify(data.user));
       localStorage.setItem("auth", "true");
 
-      localStorage.removeItem("temp_username");
+      localStorage.removeItem("pre_2fa_token");
 
       navigate("/dashboard");
 

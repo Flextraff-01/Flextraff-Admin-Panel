@@ -4,9 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { UserPlus, RefreshCw } from "lucide-react";
 import Sidebar from "../../components/layout/Sidebar";
 
-const API_URL = import.meta.env.DEV
-  ? "http://localhost:8001"
-  : "https://flextraff-backend-production-186c.up.railway.app";
+import { API_BASE as API_URL } from "../../lib/apiClient";
 
 // const currentUser = JSON.parse(localStorage.getItem("user") || "{}");
 // const isAdmin = currentUser.role === "ADMIN";
