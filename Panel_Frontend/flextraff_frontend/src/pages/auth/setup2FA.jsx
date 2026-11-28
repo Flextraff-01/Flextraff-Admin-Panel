@@ -17,20 +17,26 @@ export default function Setup2FA() {
   // GET QR CODE
   // =========================================
   useEffect(() => {
+    // Only reachable after the emailed code was verified
+    if (!token) {
+      navigate("/login");
+      return;
+    }
     fetch(`${API_URL}/auth/2fa/setup`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
       },
     })
-      .then((res) => res.json())
-      .then((data) => {
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to load QR Code");
         setQrCode(data.qr_code);
       })
-      .catch(() => {
-        setError("Failed to load QR Code");
+      .catch((err) => {
+        setError(`${err.message}. Please sign in again.`);
       });
-  }, []);
+  }, [navigate, token]);
 
   // =========================================
   // VERIFY OTP

@@ -14,6 +14,7 @@ import Logs from "./pages/traffic/logs";
 import Scanners from "./pages/traffic/Scanners";
 import { useContext } from "react";
 import Verify2FA from "./pages/auth/Verify2fa";
+import VerifyEmail from "./pages/auth/VerifyEmail";
 import Setup2FA from "./pages/auth/setup2FA";
 import CreateUser from "./pages/users/CreateUser";
 import { AdminRoute } from "./components/auth/ProtectedRoute";
@@ -74,6 +75,7 @@ function AppRoutes() {
             </ProtectedRoute>
           }
         />
+        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/verify-2fa" element={<Verify2FA />} />
         <Route path="/setup-2fa" element={<Setup2FA />} />
         <Route
