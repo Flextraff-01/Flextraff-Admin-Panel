@@ -8,6 +8,11 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    # Major versions break peer dependencies (e.g. @vitejs/plugin-react 6 needs
+    # Vite 8), so upgrade those deliberately. Security alerts still open PRs.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
