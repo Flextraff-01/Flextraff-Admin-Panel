@@ -1,46 +1,28 @@
-import { Navigate } from "react-router-dom";
+// Route guards. These only decide what to render; the backend enforces every
+// permission on every request, so editing browser storage gains nothing (F3).
+import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { Spinner } from "../ui";
 
-export default function ProtectedRoute({ children }) {
-  const isAuth = localStorage.getItem("auth");
-  const currentUser = JSON.parse(localStorage.getItem("user") || "{}");
-
-  // not logged in
-  if (!isAuth) {
-    return <Navigate to="/login" replace />;
+export function RequireAuth() {
+  const { status, user } = useAuth();
+  const location = useLocation();
+  if (status === "loading") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-950">
+        <Spinner label="Restoring your session…" />
+      </div>
+    );
   }
-
-  // corrupted/missing user data
-  if (!currentUser?.role) {
-    localStorage.removeItem("auth");
-    localStorage.removeItem("user");
-
-    return <Navigate to="/login" replace />;
+  if (status !== "authenticated") return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  // Forced password rotation after an admin set the password (S12)
+  if (user?.must_change_password && location.pathname !== "/account") {
+    return <Navigate to="/account" replace state={{ forced: true }} />;
   }
-
-  return children;
+  return <Outlet />;
 }
 
-export function AdminRoute({ children }) {
-  const isAuth = localStorage.getItem("auth");
-  const currentUser = JSON.parse(localStorage.getItem("user") || "{}");
-
-  // not logged in
-  if (!isAuth) {
-    return <Navigate to="/login" replace />;
-  }
-
-  // missing user object after logout
-  if (!currentUser?.role) {
-    localStorage.removeItem("auth");
-    localStorage.removeItem("user");
-
-    return <Navigate to="/login" replace />;
-  }
-
-  // not admin
-  if (currentUser.role !== "ADMIN") {
-    return <Navigate to="/dashboard" replace />;
-  }
-
-  return children;
+export function RequireAdmin() {
+  const { isAdmin } = useAuth();
+  return isAdmin ? <Outlet /> : <Navigate to="/dashboard" replace />;
 }

@@ -1,242 +1,100 @@
-// src/pages/Dashboard.jsx
-import { useEffect, useState } from "react";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-} from "recharts";
+import { useState } from "react";
+import { Bar, BarChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Banner, Button, Card, Field, JunctionSelect, PageHeader } from "../../components/ui";
+import { LANES } from "../../config";
+import { useTheme } from "../../context/ThemeContext";
 import { api } from "../../lib/apiClient";
-import Sidebar from "../../components/layout/Sidebar";
+import { lightDistribution } from "../../lib/traffic";
+import { useApi } from "../../lib/useApi";
 
-export default function Dashboard({ darkMode, toggleDarkMode }) {
-  const [trafficData, setTrafficData] = useState([]);
-  const [lightDist, setLightDist] = useState([]);
-  const [logs, setLogs] = useState([]);
-  const [junctionFilter, setJunctionFilter] = useState(null);
-  const [junctions, setJunctions] = useState([]);
-  const COLORS = ["#22c55e", "#facc15", "#ef4444"];
+const WINDOWS = [
+  { minutes: 15, label: "Last 15 minutes" },
+  { minutes: 60, label: "Last hour" },
+  { minutes: 360, label: "Last 6 hours" },
+  { minutes: 1440, label: "Last 24 hours" },
+];
+const LIGHT_COLORS = { Green: "#22c55e", Yellow: "#facc15", "All-red": "#ef4444" };
+export default function Dashboard() {
+  const { darkMode, t } = useTheme();
+  const [junctionId, setJunctionId] = useState(null); // null = all junctions (F9)
+  const [minutes, setMinutes] = useState(60);
+  const junctions = useApi((signal) => api.listJunctions("summary", "asc", signal), []);
 
-  const headerText = darkMode ? "text-yellow-400" : "text-blue-600";
-  const sideMainBg = darkMode ? "bg-gray-900" : "bg-gray-100";
+  // One request per change, cancelled when filters change, refreshed every 30 s (F9, F26)
+  const summary = useApi(
+    (signal) => api.laneSummary({ junctionId: junctionId ?? undefined, minutes }, signal),
+    [junctionId, minutes],
+    { intervalMs: 30000 },
+  );
+  const cycle = useApi(
+    (signal) => (junctionId ? api.latestCycle(junctionId, signal) : Promise.resolve(null)),
+    [junctionId],
+    { intervalMs: 30000 },
+  );
 
-  useEffect(() => {
-    fetchJunctionList();
-    fetchRecentData();
-  }, []);
-
-  useEffect(() => {
-    fetchRecentData();
-  }, [junctionFilter]);
-
-  async function fetchJunctionList() {
-    let data = [];
-    try {
-      data = await api.listJunctions();
-    } catch (err) {
-      console.error(err);
-    }
-    setJunctions(data);
-    if (data && data.length && !junctionFilter) setJunctionFilter(data[0].id);
-  }
-
-  async function fetchRecentData() {
-  // get last 500 vehicle detections (optional filter by junction)
-  let detections;
-  try {
-    detections = await api.listDetections({ junctionId: junctionFilter || undefined, limit: 500 });
-  } catch (error) {
-    console.error(error);
-    return;
-  }
-
-  // aggregate counts per lane
-  const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  (detections || []).forEach((d) => {
-    const lane = Number(d.lane_number) || 0;
-    if (lane >= 1 && lane <= 4) counts[lane]++;
-  });
-
-  const mapped = [
-    { lane: "North", cars: counts[1] },
-    { lane: "South", cars: counts[2] },
-    { lane: "East", cars: counts[3] },
-    { lane: "West", cars: counts[4] },
-  ];
-  setTrafficData(mapped);
-
-  // ✅ Only query traffic_cycles if junctionFilter exists
-  if (junctionFilter) {
-    let cycle = null;
-    try {
-      cycle = await api.latestCycle(junctionFilter);
-    } catch (cycleErr) {
-      console.error(cycleErr);
-    }
-    if (cycle?.total_cycle_time) {
-      const green = [
-        cycle.lane_1_green_time || 0,
-        cycle.lane_2_green_time || 0,
-        cycle.lane_3_green_time || 0,
-        cycle.lane_4_green_time || 0,
-      ];
-      const total = green.reduce((a, b) => a + b, 0) || 1;
-
-      setLightDist([
-        { name: "Green", value: Math.round((total / total) * 100) },
-        { name: "Yellow", value: 10 },
-        { name: "Red", value: 90 },
-      ]);
-    }
-  } else {
-    // fallback if no junction selected yet
-    setLightDist([
-      { name: "Green", value: 45 },
-      { name: "Yellow", value: 15 },
-      { name: "Red", value: 40 },
-    ]);
-  }
-
-  // newest 10 of the detections already fetched for the current filter
-  setLogs((detections || []).slice(0, 10));
-}
-
+  const laneData = (summary.data?.lanes || []).map((l) => ({ lane: LANES[l.lane_number - 1], cars: l.vehicles }));
+  const dist = lightDistribution(cycle.data);
+  const axis = darkMode ? "#facc15" : "#2563eb";
 
   return (
-    <div
-      className={`h-screen flex ${
-        darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"
-      }`}
-    >
-      <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-
-      <main className="flex-1 p-8 overflow-y-auto">
-        <div className="flex items-center justify-between mb-6">
-          <h2 className={`text-3xl font-semibold ${headerText}`}>
-            Admin Dashboard
-          </h2>
-          <div className="flex items-center gap-3">
-            <select
-              value={junctionFilter || ""}
-              onChange={(e) => setJunctionFilter(Number(e.target.value))}
-              className={`px-3 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 ${
-                darkMode
-                  ? "bg-gray-800 text-gray-200 border border-gray-700 focus:ring-yellow-400"
-                  : "bg-white text-gray-900 border border-gray-300 focus:ring-blue-500"
-              }`}
-            >
-              <option value="">All junctions</option>
-              {junctions.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.junction_name}
-                </option>
-              ))}
+    <div>
+      <PageHeader
+        title="Traffic analytics"
+        subtitle="Queue counts reported by the junction controllers; refreshes every 30 seconds."
+        actions={<Button variant="blue" onClick={() => { summary.reload(); cycle.reload(); }}>Refresh</Button>}
+      />
+      <div className="grid md:grid-cols-2 gap-4 max-w-2xl mb-6">
+        <JunctionSelect junctions={junctions.data || []} value={junctionId} onChange={setJunctionId} allowAll />
+        <Field label="Time window">
+          {(props) => (
+            <select {...props} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
+              {WINDOWS.map((w) => <option key={w.minutes} value={w.minutes}>{w.label}</option>)}
             </select>
+          )}
+        </Field>
+      </div>
+      <Banner>{junctions.error || summary.error || cycle.error}</Banner>
 
-            <button
-              onClick={fetchRecentData}
-              className="bg-blue-600 text-white px-3 py-2 rounded"
-            >
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div
-            className={`${sideMainBg} p-6 rounded-2xl shadow-lg border border-gray-200`}
-          >
-            <h3 className="text-lg mb-4 font-semibold">Car Count per Lane</h3>
-            <ResponsiveContainer width="100%" height={250}>
-              <BarChart data={trafficData}>
-                <XAxis
-                  stroke={darkMode ? "#facc15" : "#3b82f6"}
-                  dataKey="lane"
-                />
-                <YAxis stroke={darkMode ? "#facc15" : "#3b82f6"} />
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <Card title={`Vehicles per approach (${WINDOWS.find((w) => w.minutes === minutes)?.label.toLowerCase()})`}>
+          {summary.data && summary.data.readings === 0 ? (
+            <p className={t.muted}>No readings from the controllers in this window.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={laneData}>
+                <XAxis dataKey="lane" stroke={axis} />
+                <YAxis stroke={axis} allowDecimals={false} />
                 <Tooltip />
-                <Bar
-                  dataKey="cars"
-                  fill={darkMode ? "#facc15" : "#3b82f6"}
-                  radius={[6, 6, 0, 0]}
-                />
+                <Bar dataKey="cars" name="Vehicles" fill={axis} radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
-          </div>
+          )}
+        </Card>
 
-          <div
-            className={`${sideMainBg} p-6 rounded-2xl shadow-lg border border-gray-200`}
-          >
-            <h3 className="text-lg mb-4 font-semibold">
-              Light Time Distribution
-            </h3>
-            <ResponsiveContainer width="100%" height={255}>
-              <PieChart>
-                <Pie
-                  data={lightDist}
-                  outerRadius={100}
-                  label
-                  dataKey="value"
-                  nameKey="name"
-                >
-                  {lightDist.map((entry, index) => (
-                    <Cell key={index} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div
-          className={`${sideMainBg} mt-8 p-6 rounded-2xl shadow-lg border border-gray-200`}
-        >
-          <h3 className="text-lg mb-4 font-semibold">Recent Traffic Logs</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead
-                className={
-                  darkMode
-                    ? "bg-gray-800 text-yellow-400"
-                    : "bg-blue-200 text-blue-800"
-                }
-              >
-                <tr>
-                  <th className="py-2 px-4 text-left">Time</th>
-                  <th className="py-2 px-4 text-left">Lane</th>
-                  <th className="py-2 px-4 text-left">Vehicle</th>
-                </tr>
-              </thead>
-              <tbody>
-                {logs.map((r, i) => (
-                  <tr
-                    key={i}
-                    className={
-                      darkMode
-                        ? "border-t border-gray-800"
-                        : "border-t border-blue-300"
-                    }
-                  >
-                    <td className="py-2 px-4">
-                      {new Date(r.detection_timestamp).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-4">
-                      {["", "North", "South", "East", "West"][r.lane_number] ??
-                        r.lane_number}
-                    </td>
-                    <td className="py-2 px-4">{r.vehicle_type ?? "-"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </main>
+        <Card title="Signal time in the latest cycle">
+          {!junctionId ? (
+            <p className={t.muted}>Select a junction to see its latest cycle.</p>
+          ) : !dist.length ? (
+            <p className={t.muted}>No cycles recorded for this junction yet.</p>
+          ) : (
+            <>
+              <ResponsiveContainer width="100%" height={230}>
+                <PieChart>
+                  <Pie data={dist} dataKey="value" nameKey="name" outerRadius={90} label={(d) => `${d.value}%`}>
+                    {dist.map((d) => <Cell key={d.name} fill={LIGHT_COLORS[d.name]} />)}
+                  </Pie>
+                  <Tooltip formatter={(v, n, p) => [`${v}% (${p.payload.seconds} s)`, n]} />
+                  <Legend />
+                </PieChart>
+              </ResponsiveContainer>
+              <p className={`text-sm ${t.muted}`}>
+                Mode: {cycle.data.status} · green {[1, 2, 3, 4].map((i) => cycle.data[`lane_${i}_green_time`]).join(" / ")} s
+                · recorded {new Date(cycle.data.cycle_start_time).toLocaleString()}
+              </p>
+            </>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }

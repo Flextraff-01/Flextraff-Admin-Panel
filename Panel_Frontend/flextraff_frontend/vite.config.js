@@ -1,23 +1,9 @@
-// vite.config.js
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// The panel calls the API through VITE_API_BASE_URL (see .env.example); no dev proxy.
 export default defineConfig({
   plugins: [react()],
-  server: {
-    port: 3000,
-    proxy: {
-      "/api": {
-        target: "http://localhost:8001", // your FastAPI port (main.py runs on 8001)
-        changeOrigin: true,
-        secure: false,
-      },
-      // forward websocket path
-      "/ws": {
-        target: "ws://localhost:8001",
-        ws: true,
-        changeOrigin: true,
-      },
-    },
-  },
+  server: { port: 3000 },
+  test: { environment: "node", include: ["src/**/*.test.{js,jsx}"] },
 });
