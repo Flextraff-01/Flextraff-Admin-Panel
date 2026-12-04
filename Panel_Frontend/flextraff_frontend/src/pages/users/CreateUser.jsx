@@ -1,397 +1,142 @@
-// src/pages/CreateUser.jsx
-import { useState, useEffect } from "react";
-import Sidebar from "../../components/layout/Sidebar";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Banner, Button, Card, Field, PageHeader } from "../../components/ui";
+import { useFeedback } from "../../components/ui/Feedback";
+import { PASSWORD_MAX, PASSWORD_MIN } from "../../config";
+import { useTheme } from "../../context/ThemeContext";
+import { api } from "../../lib/apiClient";
+import { useApi } from "../../lib/useApi";
 
-import { api, API_BASE as API_URL } from "../../lib/apiClient";
+const EMPTY = { full_name: "", email: "", username: "", password: "", role: "OPERATOR", access_level: "OPERATOR" };
+const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,49}$/;
 
-export default function CreateUser({ darkMode, toggleDarkMode }) {
-  const [form, setForm] = useState({
-    full_name: "",
-    email: "",
-    username: "",
-    password: "",
-    is_active: true,
-  });
-  const [selectedJunctions, setSelectedJunctions] = useState([]);
+// One request creates the user and their junction grants together; the backend
+// rolls the user back if a grant fails, so a retry never hits "username taken" (F12).
+export default function CreateUser() {
+  const { t } = useTheme();
+  const { toast } = useFeedback();
+  const navigate = useNavigate();
+  const junctions = useApi((signal) => api.listJunctions("summary", "asc", signal), []);
+  const [form, setForm] = useState(EMPTY);
+  const [selected, setSelected] = useState([]);
   const [errors, setErrors] = useState({});
-  const [junctions, setJunctions] = useState([]);
-  const [loadingJ, setLoadingJ] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [success, setSuccess] = useState(null);
   const [serverErr, setServerErr] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  // ── Fetch junctions from the backend ──────────────────────────────────
-  useEffect(() => {
-    async function fetchJunctions() {
-      try {
-        setJunctions(await api.listJunctions());
-      } catch (error) {
-        console.error(error);
-      }
-      setLoadingJ(false);
-    }
-    fetchJunctions();
-  }, []);
-
-  const set = (field, value) => {
-    setForm((f) => ({ ...f, [field]: value }));
-    setErrors((e) => ({ ...e, [field]: null }));
+  const set = (k, v) => {
+    setForm((f) => {
+      const next = { ...f, [k]: v };
+      if (k === "role" && v === "OBSERVER") next.access_level = "OBSERVER"; // an observer can never operate (A7)
+      return next;
+    });
+    setErrors((e) => ({ ...e, [k]: null }));
     setServerErr(null);
   };
 
-  const toggleJunction = (id) => {
-    setSelectedJunctions((prev) =>
-      prev.includes(id) ? prev.filter((j) => j !== id) : [...prev, id],
-    );
-    setErrors((e) => ({ ...e, junctions: null }));
-  };
+  const toggle = (id) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
-  // ── Validation ────────────────────────────────────────────────────────
   const validate = () => {
     const e = {};
-    if (!form.full_name.trim()) e.full_name = "Full name is required";
-    if (!form.username.trim()) e.username = "Username is required";
-    if (!form.email.trim()) e.email = "Email is required";
-    else if (!/^[^@]+@[^@]+\.[^@]+$/.test(form.email))
-      e.email = "Enter a valid email";
-    if (!form.password.trim()) e.password = "Temporary password is required";
-    else if (form.password.length < 6) e.password = "Minimum 6 characters";
-    if (selectedJunctions.length === 0)
-      e.junctions = "Select at least one junction";
+    if (form.full_name.trim().length < 2) e.full_name = "At least 2 characters";
+    if (!USERNAME_RE.test(form.username.trim().toLowerCase())) {
+      e.username = "3–50 characters: lowercase letters, digits, . _ -";
+    }
+    if (form.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email)) e.email = "Enter a valid email";
+    if (form.password.length < PASSWORD_MIN || form.password.length > PASSWORD_MAX) {
+      e.password = `${PASSWORD_MIN}–${PASSWORD_MAX} characters`; // same rule as the backend (I7)
+    }
+    if (form.role !== "ADMIN" && selected.length === 0) e.junctions = "Select at least one junction";
     return e;
   };
 
-  // ── Submit ────────────────────────────────────────────────────────────
-  const handleSubmit = async () => {
+  const submit = async (ev) => {
+    ev.preventDefault();
     const e = validate();
-    if (Object.keys(e).length) {
-      setErrors(e);
-      return;
-    }
-
+    if (Object.keys(e).length) return setErrors(e);
     setSubmitting(true);
-    setServerErr(null);
-
     try {
-      const token = localStorage.getItem("access_token");
-      const headers = {
-        "Content-Type": "application/json",
-        ...(token && { Authorization: `Bearer ${token}` }),
-      };
-
-      // ── Step 1: Create the user ───────────────────────────────────────
-      const rawEmail = form.email.trim();
-      const safeEmail = rawEmail === "" ? null : rawEmail;
-
-      const userRes = await fetch(`${API_URL}/api/v1/admin/`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          username: form.username.trim(),
-          password: form.password,
-          full_name: form.full_name.trim(),
-          email: safeEmail,
-          role: "OPERATOR",
-        }),
+      const user = await api.createUser({
+        username: form.username.trim().toLowerCase(),
+        password: form.password,
+        full_name: form.full_name.trim(),
+        email: form.email.trim() || null, // optional, as in the API (I7)
+        role: form.role,
+        junction_ids: form.role === "ADMIN" ? [] : selected,
+        access_level: form.role === "ADMIN" ? null : form.access_level,
       });
-
-      const userData = await userRes.json();
-
-      if (!userRes.ok) {
-        let errMsg = "Failed to create user";
-        if (userData.detail) {
-          if (Array.isArray(userData.detail)) {
-            errMsg = userData.detail
-              .map((e) => `${e.loc[e.loc.length - 1]}: ${e.msg}`)
-              .join(" | ");
-          } else if (typeof userData.detail === "string") {
-            errMsg = userData.detail;
-          } else {
-            errMsg = JSON.stringify(userData.detail);
-          }
-        }
-        throw new Error(errMsg);
-      }
-
-      const newUserId = userData.id;
-
-      // ── Step 2: Assign junctions one by one ──────────────────────────
-
-      for (const junctionId of selectedJunctions) {
-        const junctionRes = await fetch(
-          `${API_URL}/api/v1/admin/users/${newUserId}/junctions/`,
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              user_id: newUserId,
-              junction_id: Number(junctionId),
-              access_level: "OPERATOR",
-            }),
-          },
-        );
-        const junctionData = await junctionRes.json();
-        if (!junctionRes.ok) {
-          throw new Error(
-            junctionData.detail ||
-              "User created but junction assignment failed",
-          );
-        }
-      }
-
-      // ── Success ───────────────────────────────────────────────────────
-      setSuccess(
-        `User "${form.username}" created and assigned to ${selectedJunctions.length} junction${selectedJunctions.length > 1 ? "s" : ""}!`,
-      );
-      setForm({
-        full_name: "",
-        email: "",
-        username: "",
-        password: "",
-        is_active: true,
-      });
-      setSelectedJunctions([]);
+      toast(`User ${user.username} created. They must change the temporary password at first sign-in.`);
+      navigate(`/users/${user.id}`);
     } catch (err) {
-      console.error(err);
-      setServerErr(err.message || "Something went wrong. Please try again.");
+      setServerErr(err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleCancel = () => {
-    setForm({
-      full_name: "",
-      email: "",
-      username: "",
-      password: "",
-      is_active: true,
-    });
-    setSelectedJunctions([]);
-    setErrors({});
-    setSuccess(null);
-    setServerErr(null);
-  };
-
-  // ── Style helpers ─────────────────────────────────────────────────────
-  const cardBg = darkMode ? "bg-gray-900" : "bg-gray-100";
-  const headerText = darkMode ? "text-yellow-400" : "text-blue-600";
-  const subText = darkMode ? "text-gray-400" : "text-gray-500";
-  const divider = darkMode ? "border-gray-700" : "border-gray-200";
-  const labelCls = `block text-xs font-semibold uppercase tracking-wide mb-1 ${subText}`;
-
-  const inputCls = (field) =>
-    `w-full px-4 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 ${
-      darkMode
-        ? "bg-gray-800 text-gray-200 border border-gray-700 focus:ring-yellow-400"
-        : "bg-white text-gray-900 border focus:ring-blue-500"
-    } ${errors[field] ? "border-red-500" : ""}`;
-
-  const junctionCardCls = (id) => {
-    const selected = selectedJunctions.includes(id);
-    if (selected)
-      return darkMode
-        ? "border-yellow-400 bg-gray-800 ring-1 ring-yellow-400"
-        : "border-blue-500 bg-blue-50 ring-1 ring-blue-500";
-    return darkMode
-      ? "border-gray-700 bg-gray-800 hover:border-gray-500"
-      : "border-gray-200 bg-white hover:border-gray-400";
-  };
-
   return (
-    <div
-      className={`h-screen flex ${darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"}`}
-    >
-      <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-
-      <main className="flex-1 p-8 overflow-y-auto">
-        {/* ── Page Header ── */}
-        <div className="mb-8">
-          <h2 className={`text-3xl font-semibold ${headerText}`}>
-            Create User
-          </h2>
-          <p className={`text-sm mt-1 ${subText}`}>
-            Add a new operator and assign them to junctions
-          </p>
-        </div>
-
-        {/* ── Success banner ── */}
-        {success && (
-          <div className="max-w-3xl mb-6 flex items-center gap-3 bg-green-900 border border-green-600 text-green-300 text-sm px-5 py-3 rounded-xl">
-            <span className="text-lg font-bold">✓</span>
-            <span>{success}</span>
-          </div>
-        )}
-
-        {/* ── Error banner ── */}
-        {serverErr && (
-          <div className="max-w-3xl mb-6 flex items-center gap-3 bg-red-900 border border-red-600 text-red-300 text-sm px-5 py-3 rounded-xl">
-            <span className="text-lg font-bold">✕</span>
-            <span>{serverErr}</span>
-          </div>
-        )}
-
-        <div className="max-w-3xl space-y-6">
-          {/* ── Card 1: Personal Information ── */}
-          <div
-            className={`${cardBg} p-6 rounded-2xl shadow-lg border ${divider}`}
-          >
-            <h3
-              className={`text-base font-semibold mb-4 pb-3 border-b ${divider}`}
-            >
-              Personal Information
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div>
-                <label className={labelCls}>Full Name *</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Arjun Mehta"
-                  value={form.full_name}
-                  onChange={(e) => set("full_name", e.target.value)}
-                  className={inputCls("full_name")}
-                />
-                {errors.full_name && (
-                  <p className="text-red-500 text-xs mt-1">
-                    {errors.full_name}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className={labelCls}>Email Address *</label>
-                <input
-                  type="email"
-                  placeholder="name@flextraff.gov"
-                  value={form.email}
-                  onChange={(e) => set("email", e.target.value)}
-                  className={inputCls("email")}
-                />
-                {errors.email && (
-                  <p className="text-red-500 text-xs mt-1">{errors.email}</p>
-                )}
-              </div>
-
-              <div>
-                <label className={labelCls}>Username *</label>
-                <input
-                  type="text"
-                  placeholder="e.g. arjun_mehta"
-                  value={form.username}
-                  onChange={(e) => set("username", e.target.value)}
-                  className={inputCls("username")}
-                />
-                {errors.username && (
-                  <p className="text-red-500 text-xs mt-1">{errors.username}</p>
-                )}
-              </div>
-
-              <div>
-                <label className={labelCls}>Temporary Password *</label>
-                <input
-                  type="password"
-                  placeholder="Min. 6 characters"
-                  value={form.password}
-                  onChange={(e) => set("password", e.target.value)}
-                  className={inputCls("password")}
-                />
-                {errors.password && (
-                  <p className="text-red-500 text-xs mt-1">{errors.password}</p>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* ── Card 2: Assign Junctions ── */}
-          <div
-            className={`${cardBg} p-6 rounded-2xl shadow-lg border ${divider}`}
-          >
-            <div
-              className={`flex items-center justify-between mb-4 pb-3 border-b ${divider}`}
-            >
-              <div>
-                <h3 className="text-base font-semibold">Assign Junctions *</h3>
-                <p className={`text-xs mt-0.5 ${subText}`}>
-                  {selectedJunctions.length === 0
-                    ? "No junctions selected"
-                    : `${selectedJunctions.length} junction${selectedJunctions.length > 1 ? "s" : ""} selected`}
-                </p>
-              </div>
-              {errors.junctions && (
-                <p className="text-red-500 text-xs">{errors.junctions}</p>
+    <div className="max-w-3xl">
+      <PageHeader title="Create user" subtitle="Add an account and assign junction access" />
+      <Banner>{serverErr || junctions.error}</Banner>
+      <form onSubmit={submit} noValidate className="space-y-6">
+        <Card title="Account">
+          <div className="grid md:grid-cols-2 gap-4">
+            <Field label="Full name *" error={errors.full_name}>
+              {(p) => <input {...p} autoComplete="off" value={form.full_name} onChange={(e) => set("full_name", e.target.value)} />}
+            </Field>
+            <Field label="Email" error={errors.email} hint="Needed for the first-login email code">
+              {(p) => <input {...p} type="email" autoComplete="off" value={form.email} onChange={(e) => set("email", e.target.value)} />}
+            </Field>
+            <Field label="Username *" error={errors.username}>
+              {(p) => <input {...p} autoComplete="off" value={form.username} onChange={(e) => set("username", e.target.value)} />}
+            </Field>
+            <Field label="Temporary password *" error={errors.password} hint={`${PASSWORD_MIN}+ characters; the user replaces it at first sign-in`}>
+              {(p) => <input {...p} type="password" autoComplete="new-password" value={form.password} onChange={(e) => set("password", e.target.value)} />}
+            </Field>
+            <Field label="Role">
+              {(p) => (
+                <select {...p} value={form.role} onChange={(e) => set("role", e.target.value)}>
+                  <option value="OPERATOR">Operator</option>
+                  <option value="OBSERVER">Observer (read-only)</option>
+                  <option value="ADMIN">Admin (all junctions)</option>
+                </select>
               )}
-            </div>
-
-            {loadingJ ? (
-              <p className={`text-sm ${subText}`}>Loading junctions…</p>
-            ) : junctions.length === 0 ? (
-              <p className={`text-sm ${subText}`}>No junctions found.</p>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {junctions.map((j) => (
-                  <button
-                    key={j.id}
-                    type="button"
-                    onClick={() => toggleJunction(j.id)}
-                    className={`text-left px-4 py-3 rounded-xl border transition-all ${junctionCardCls(j.id)}`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div
-                        className={`text-xs font-mono ${darkMode ? "text-yellow-400" : "text-blue-500"}`}
-                      >
-                        JCT-{String(j.id).padStart(3, "0")}
-                      </div>
-                      <div
-                        className={`w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 ${
-                          selectedJunctions.includes(j.id)
-                            ? darkMode
-                              ? "bg-yellow-400 border-yellow-400"
-                              : "bg-blue-500 border-blue-500"
-                            : darkMode
-                              ? "border-gray-600"
-                              : "border-gray-300"
-                        }`}
-                      >
-                        {selectedJunctions.includes(j.id) && (
-                          <span className="text-gray-900 text-xs font-bold leading-none">
-                            ✓
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-sm font-semibold mt-1">
-                      {j.junction_name}
-                    </div>
-                  </button>
-                ))}
-              </div>
+            </Field>
+            {form.role === "OPERATOR" && (
+              <Field label="Access on selected junctions">
+                {(p) => (
+                  <select {...p} value={form.access_level} onChange={(e) => set("access_level", e.target.value)}>
+                    <option value="OPERATOR">Operate (change signal settings)</option>
+                    <option value="OBSERVER">View only</option>
+                  </select>
+                )}
+              </Field>
             )}
           </div>
+        </Card>
 
-          {/* ── Actions ── */}
-          <div className="flex justify-end gap-3 pb-10">
-            <button
-              type="button"
-              onClick={handleCancel}
-              className={`px-5 py-2 rounded-lg text-sm border transition ${
-                darkMode
-                  ? "border-gray-600 text-gray-400 hover:bg-gray-800"
-                  : "border-gray-300 text-gray-500 hover:bg-gray-100"
-              }`}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={submitting}
-              className="px-5 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {submitting ? "Creating…" : "Create User"}
-            </button>
-          </div>
+        {form.role !== "ADMIN" && (
+          <Card title={`Junctions (${selected.length} selected)`}>
+            {errors.junctions && <p role="alert" className="text-red-500 text-sm mb-3">{errors.junctions}</p>}
+            <fieldset className="grid md:grid-cols-2 gap-2">
+              <legend className="sr-only">Junctions</legend>
+              {(junctions.data || []).map((j) => (
+                <label key={j.id} className={`flex items-center gap-3 px-4 py-3 rounded-xl border cursor-pointer ${t.divider}`}>
+                  <input type="checkbox" checked={selected.includes(j.id)} onChange={() => toggle(j.id)} />
+                  <span>
+                    <span className={`block text-xs font-mono ${t.accent}`}>JCT-{String(j.id).padStart(3, "0")}</span>
+                    <span className="text-sm font-semibold">{j.junction_name}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          </Card>
+        )}
+
+        <div className="flex justify-end gap-3 pb-10">
+          <Button variant="ghost" onClick={() => navigate("/users")}>Cancel</Button>
+          <Button type="submit" variant="blue" disabled={submitting}>{submitting ? "Creating…" : "Create user"}</Button>
         </div>
-      </main>
+      </form>
     </div>
   );
 }

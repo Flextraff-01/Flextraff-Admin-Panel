@@ -1,202 +1,175 @@
-// src/pages/Logs.jsx
-import { useEffect, useRef, useState } from "react";
-import { api, WS_URL } from "../../lib/apiClient";
-import Sidebar from "../../components/layout/Sidebar";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Banner, Button, Card, Field, JunctionSelect, PageHeader, TableState } from "../../components/ui";
+import { WS_URL } from "../../config";
+import { useTheme } from "../../context/ThemeContext";
+import { api } from "../../lib/apiClient";
+import { useApi } from "../../lib/useApi";
 
-export default function Logs({ darkMode, toggleDarkMode }) {
-  const [logs, setLogs] = useState([]);
-  const [junctionFilter, setJunctionFilter] = useState(null);
-  const [junctions, setJunctions] = useState([]);
-  const wsRef = useRef(null);
+const MAX_ROWS = 500;
+const LEVELS = ["", "INFO", "WARNING", "ERROR", "CRITICAL"];
+let liveSeq = 0;
 
-
-  useEffect(() => {
-    fetchJunctions();
-    fetchLogs();
-  }, []);
-
-  useEffect(() => {
-    fetchLogs();
-  }, [junctionFilter]);
-
-  useEffect(() => {
-    // connect to websocket
-    try {
-      const ws = new WebSocket(WS_URL);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        console.log("Logs WS connected to", WS_URL);
-        // optional: send a ping to server
-        ws.send("ping");
+function fromSocket(payload) {
+  const ts = payload.timestamp || new Date().toISOString();
+  const base = { id: `live-${++liveSeq}`, timestamp: ts, junction_id: payload.junction_id ?? null, live: true };
+  switch (payload.type) {
+    case "mqtt_car_counts":
+      return { ...base, log_level: "INFO", component: "edge", message: `Queue counts ${JSON.stringify(payload.lane_counts)}` };
+    case "calculation_result":
+      return { ...base, log_level: "INFO", component: "plan", message: `${payload.mode} plan: green ${payload.green_times.join(" / ")} s, cycle ${payload.cycle_time} s` };
+    case "device_status":
+      return {
+        ...base,
+        log_level: payload.lamp_fault || payload.conflict ? "CRITICAL" : payload.online ? "INFO" : "WARNING",
+        component: "edge",
+        message: `Controller ${payload.online ? "online" : "offline"} (${payload.state || "?"})`,
       };
+    default:
+      return { ...base, log_level: payload.log_level || "INFO", component: payload.component || "live", message: payload.message || JSON.stringify(payload) };
+  }
+}
 
+/** Live stream with a short-lived ticket, reconnect with exponential backoff (F13). */
+function useLiveLogs(onMessage) {
+  const [state, setState] = useState("connecting");
+  const handler = useRef(onMessage);
+  handler.current = onMessage;
+
+  useEffect(() => {
+    let ws;
+    let timer;
+    let attempt = 0;
+    let closed = false;
+
+    const connect = async () => {
+      setState("connecting");
+      try {
+        const { ticket } = await api.wsTicket();
+        if (closed) return;
+        ws = new WebSocket(`${WS_URL}?ticket=${encodeURIComponent(ticket)}`);
+      } catch {
+        return schedule();
+      }
+      ws.onopen = () => {
+        attempt = 0;
+        setState("live");
+      };
       ws.onmessage = (ev) => {
         try {
-          const payload = JSON.parse(ev.data);
-          // Normalize different message types into a log shape:
-          const normalized = normalizeIncoming(payload);
-          // Apply junction filter if present
-          if (junctionFilter && normalized.junction_id && normalized.junction_id !== junctionFilter) {
-            return;
-          }
-          // prepend to logs
-          setLogs(prev => [normalized, ...prev].slice(0, 500)); // cap at 500
-        } catch (err) {
-          console.error("Invalid WS message", err, ev.data);
+          handler.current(fromSocket(JSON.parse(ev.data)));
+        } catch {
+          // ignore malformed frames
         }
       };
-
-      ws.onerror = (err) => console.error("Logs WS error", err);
-      ws.onclose = () => console.warn("Logs WS closed");
-
-      return () => {
-        try {
-          ws.close();
-        } catch (e) {}
-      };
-    } catch (e) {
-      console.error("Failed to open logs websocket", e);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [WS_URL, junctionFilter]);
-
-  function normalizeIncoming(payload) {
-    /**
-     * Convert incoming payloads to table row shape:
-     * { id, timestamp, log_level, component, message, junction_id }
-     */
-    if (!payload) return { id: Date.now(), timestamp: new Date().toISOString(), log_level: "INFO", component: "ws", message: "empty payload" };
-
-    // If payload is an array (batch), take first item or create composite
-    if (Array.isArray(payload)) {
-      return {
-        id: Date.now(),
-        timestamp: new Date().toISOString(),
-        log_level: "INFO",
-        component: "ws.batch",
-        message: JSON.stringify(payload),
-      };
-    }
-
-    // payload types you created in backend:
-    const t = payload.type || payload.event || "message";
-
-    if (t === "mqtt_car_counts") {
-      return {
-        id: Date.now(),
-        timestamp: payload.timestamp || new Date().toISOString(),
-        log_level: "INFO",
-        component: `MQTT - junction:${payload.junction_id ?? "-"}`,
-        message: `Car counts: ${JSON.stringify(payload.lane_counts ?? payload.raw ?? {})}`,
-        junction_id: payload.junction_id ?? null,
-      };
-    }
-
-    if (t === "calculation_result") {
-      return {
-        id: Date.now(),
-        timestamp: payload.timestamp || new Date().toISOString(),
-        log_level: "INFO",
-        component: `Calculator - junction:${payload.junction_id ?? "-"}`,
-        message: `Green times: ${JSON.stringify(payload.green_times)} | cycle: ${payload.cycle_time}s`,
-        junction_id: payload.junction_id ?? null,
-      };
-    }
-
-    // generic fallback
-    return {
-      id: payload.id || Date.now(),
-      timestamp: payload.timestamp || new Date().toISOString(),
-      log_level: payload.level || payload.log_level || "INFO",
-      component: payload.component || payload.source || "ws",
-      message: payload.message ? (typeof payload.message === "string" ? payload.message : JSON.stringify(payload.message)) : JSON.stringify(payload),
-      junction_id: payload.junction_id ?? null,
+      ws.onclose = () => !closed && schedule();
     };
-  }
+    const schedule = () => {
+      setState("reconnecting");
+      const delay = Math.min(30000, 1000 * 2 ** attempt++) + Math.random() * 500;
+      timer = setTimeout(connect, delay);
+    };
 
-  async function fetchJunctions() {
-    try {
-      setJunctions(await api.listJunctions());
-    } catch (error) {
-      console.error(error);
-    }
-  }
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      ws?.close();
+    };
+  }, []); // one connection per page visit; filters apply client-side, no reconnect per filter change
 
-  async function fetchLogs() {
-    let data;
+  return state;
+}
+
+export default function Logs() {
+  const { t } = useTheme();
+  const junctions = useApi((signal) => api.listJunctions("summary", "asc", signal), []);
+  const [junctionId, setJunctionId] = useState(null);
+  const [level, setLevel] = useState("");
+  const [rows, setRows] = useState([]);
+  const [nextBefore, setNextBefore] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const filters = useRef({ junctionId, level });
+  filters.current = { junctionId, level };
+
+  const load = useCallback(async (beforeId, signal) => {
+    setLoading(true);
     try {
-      data = await api.listLogs({ junctionId: junctionFilter || undefined, limit: 200 });
-    } catch (error) {
-      console.error(error);
-      return;
+      const data = await api.listLogs({ junctionId: junctionId ?? undefined, level: level || undefined, beforeId, limit: 100 }, signal);
+      setRows((prev) => (beforeId ? [...prev, ...data.logs] : data.logs));
+      setNextBefore(data.next_before_id);
+      setError(null);
+    } catch (err) {
+      if (err.name !== "AbortError") setError(err.message);
+    } finally {
+      setLoading(false);
     }
-    // normalize DB rows (keep same shape as WS)
-    const normalized = (data ?? []).map(d => ({
-      id: d.id,
-      timestamp: d.timestamp,
-      log_level: d.log_level ?? "INFO",
-      component: d.component ?? "db",
-      message: d.message ?? JSON.stringify(d),
-      junction_id: d.junction_id ?? null,
-    }));
-    setLogs(normalized);
-  }
+  }, [junctionId, level]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    load(undefined, controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  const live = useLiveLogs((row) => {
+    const f = filters.current;
+    if (f.junctionId && row.junction_id !== f.junctionId) return;
+    if (f.level && row.log_level !== f.level) return;
+    setRows((prev) => [row, ...prev].slice(0, MAX_ROWS));
+  });
 
   return (
-    <div className={`h-screen flex ${darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"}`}>
-      <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-
-      <main className="flex-1 p-8 overflow-y-auto">
-        <div className="flex items-center justify-between mb-6">
-          <h2 className={darkMode ? "text-3xl font-semibold text-yellow-400" : "text-3xl font-semibold text-blue-600"}>
-            System Logs
-          </h2>
-          <div>
-            <select
-              value={junctionFilter ?? ""}
-              onChange={(e) => setJunctionFilter(e.target.value ? Number(e.target.value) : null)}
-              className={`px-3 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 ${darkMode ? "bg-gray-800 text-gray-200 border border-gray-700 focus:ring-yellow-400" : "bg-white text-gray-900 border border-gray-300 focus:ring-blue-500"}`}
-            >
-              <option value="">All junctions</option>
-              {junctions.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.junction_name}
-                </option>
-              ))}
+    <div>
+      <PageHeader
+        title="System logs"
+        subtitle={<span>Live stream: <strong>{live}</strong></span>}
+        actions={<Button variant="blue" onClick={() => load()}>Refresh</Button>}
+      />
+      <div className="grid md:grid-cols-2 gap-4 max-w-2xl mb-6">
+        <JunctionSelect junctions={junctions.data || []} value={junctionId} onChange={setJunctionId} allowAll />
+        <Field label="Level">
+          {(props) => (
+            <select {...props} value={level} onChange={(e) => setLevel(e.target.value)}>
+              {LEVELS.map((l) => <option key={l} value={l}>{l || "All levels"}</option>)}
             </select>
-          </div>
-        </div>
-
-        <div className={`rounded-lg shadow overflow-hidden ${darkMode ? "bg-gray-900 border border-gray-800" : "bg-gray-50 border border-gray-200"}`}>
+          )}
+        </Field>
+      </div>
+      <Banner>{error}</Banner>
+      <Card>
+        <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className={darkMode ? "bg-gray-800 text-yellow-400" : "bg-gray-100 text-blue-700"}>
+            <caption className="sr-only">System logs, newest first</caption>
+            <thead className={t.tableHead}>
               <tr>
-                <th className="px-4 py-3 text-left font-semibold">Time</th>
-                <th className="px-4 py-3 text-left font-semibold">Level</th>
-                <th className="px-4 py-3 text-left font-semibold">Component</th>
-                <th className="px-4 py-3 text-left font-semibold">Message</th>
+                <th scope="col" className="px-3 py-2 text-left">Time</th>
+                <th scope="col" className="px-3 py-2 text-left">Level</th>
+                <th scope="col" className="px-3 py-2 text-left">Component</th>
+                <th scope="col" className="px-3 py-2 text-left">Message</th>
               </tr>
             </thead>
-
             <tbody>
-              {logs.map((l) => (
-                <tr key={l.id} className={darkMode ? "border-t border-gray-800" : "border-t"}>
-                  <td className="p-2">{new Date(l.timestamp).toLocaleString()}</td>
-                  <td className="p-2">{l.log_level}</td>
+              <TableState colSpan={4} loading={loading && !rows.length} empty={!rows.length} emptyText="No logs yet" />
+              {rows.map((l) => (
+                <tr key={l.id} className={t.row}>
+                  <td className="p-2 whitespace-nowrap">{new Date(l.timestamp).toLocaleString()}</td>
+                  <td className={`p-2 font-semibold ${l.log_level === "ERROR" || l.log_level === "CRITICAL" ? "text-red-400" : l.log_level === "WARNING" ? "text-yellow-400" : ""}`}>
+                    {l.log_level}
+                  </td>
                   <td className="p-2">{l.component}</td>
                   <td className="p-2 break-words max-w-xl">{l.message}</td>
                 </tr>
               ))}
-              {logs.length === 0 && (
-                <tr>
-                  <td colSpan="4" className="p-4 text-center text-gray-500">No logs yet</td>
-                </tr>
-              )}
             </tbody>
           </table>
         </div>
-      </main>
+        {nextBefore && (
+          <div className="mt-3">
+            <Button variant="ghost" disabled={loading} onClick={() => load(nextBefore)}>Load older</Button>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

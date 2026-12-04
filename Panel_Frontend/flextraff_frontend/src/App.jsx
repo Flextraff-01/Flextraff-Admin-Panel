@@ -1,127 +1,76 @@
-import {
-  BrowserRouter as Router,
-  Routes,
-  Route,
-  Navigate,
-} from "react-router-dom"; // 👈 Added Navigate here
-import Login from "./pages/auth/Login";
-import Dashboard from "./pages/dashboard/Dashboard";
-import ProtectedRoute from "./components/auth/ProtectedRoute";
-import Controls from "./pages/traffic/controls";
-import { ThemeProvider, ThemeContext } from "./context/ThemeContext";
-import TrafficData from "./pages/dashboard/Traffic_data";
-import Logs from "./pages/traffic/logs";
-import Scanners from "./pages/traffic/Scanners";
-import { useContext } from "react";
-import Verify2FA from "./pages/auth/Verify2fa";
-import VerifyEmail from "./pages/auth/VerifyEmail";
-import Setup2FA from "./pages/auth/setup2FA";
-import CreateUser from "./pages/users/CreateUser";
-import { AdminRoute } from "./components/auth/ProtectedRoute";
-import Users from "./pages/users/Users";
-import UserDetail from "./pages/users/UserDetail";
-import Junctions from "./pages/traffic/Junctions";
+import { lazy, Suspense } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { RequireAdmin, RequireAuth } from "./components/auth/ProtectedRoute";
+import ErrorBoundary from "./components/ErrorBoundary";
+import Layout from "./components/layout/Layout";
+import { Spinner } from "./components/ui";
+import { FeedbackProvider } from "./components/ui/Feedback";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ThemeProvider } from "./context/ThemeContext";
 
-function AppRoutes() {
-  const { darkMode, toggleDarkMode } = useContext(ThemeContext);
+// Code-split every page (F25)
+const Login = lazy(() => import("./pages/auth/Login"));
+const VerifyEmail = lazy(() => import("./pages/auth/VerifyEmail"));
+const Setup2FA = lazy(() => import("./pages/auth/Setup2FA"));
+const Verify2FA = lazy(() => import("./pages/auth/Verify2FA"));
+const Dashboard = lazy(() => import("./pages/dashboard/Dashboard"));
+const TrafficData = lazy(() => import("./pages/dashboard/TrafficData"));
+const Controls = lazy(() => import("./pages/traffic/Controls"));
+const Logs = lazy(() => import("./pages/traffic/Logs"));
+const Scanners = lazy(() => import("./pages/traffic/Scanners"));
+const Junctions = lazy(() => import("./pages/traffic/Junctions"));
+const Users = lazy(() => import("./pages/users/Users"));
+const UserDetail = lazy(() => import("./pages/users/UserDetail"));
+const CreateUser = lazy(() => import("./pages/users/CreateUser"));
+const AuditLog = lazy(() => import("./pages/users/AuditLog"));
+const Account = lazy(() => import("./pages/account/Account"));
+const NotFound = lazy(() => import("./pages/NotFound"));
 
-  return (
-    <Router>
-      <Routes>
-        {/* 👇 FIX: Handles the root "/" path. If a user loads your site, it forces them to /login */}
-        <Route path="/" element={<Navigate to="/login" replace />} />
-
-        <Route path="/login" element={<Login />} />
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedRoute>
-              <Dashboard darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/controls"
-          element={
-            <ProtectedRoute>
-              <Controls darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/traffic-data"
-          element={
-            <ProtectedRoute>
-              <TrafficData
-                darkMode={darkMode}
-                toggleDarkMode={toggleDarkMode}
-              />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/logs"
-          element={
-            <ProtectedRoute>
-              <Logs darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/scanners"
-          element={
-            <ProtectedRoute>
-              <Scanners darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </ProtectedRoute>
-          }
-        />
-        <Route path="/verify-email" element={<VerifyEmail />} />
-        <Route path="/verify-2fa" element={<Verify2FA />} />
-        <Route path="/setup-2fa" element={<Setup2FA />} />
-        <Route
-          path="/create-user"
-          element={
-            <AdminRoute>
-              <CreateUser darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </AdminRoute>
-          }
-        />
-        <Route
-          path="/users"
-          element={
-            <AdminRoute>
-              <Users darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </AdminRoute>
-          }
-        />
-        <Route
-          path="/users/:user_id"
-          element={
-            <AdminRoute>
-              <UserDetail darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </AdminRoute>
-          }
-        />
-        <Route
-          path="/junctions"
-          element={
-            <AdminRoute>
-              <Junctions darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-            </AdminRoute>
-          }
-        />
-
-        {/* 💡 OPTIONAL BONUS CATCH-ALL: Handles any typos or invalid URLs */}
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    </Router>
-  );
+function Home() {
+  const { status } = useAuth();
+  if (status === "loading") return <Spinner />;
+  return <Navigate to={status === "authenticated" ? "/dashboard" : "/login"} replace />;
 }
 
 export default function App() {
   return (
     <ThemeProvider>
-      <AppRoutes />
+      <AuthProvider>
+        <FeedbackProvider>
+          <BrowserRouter>
+            <ErrorBoundary>
+              <Suspense fallback={<div className="p-8"><Spinner /></div>}>
+                <Routes>
+                  <Route path="/" element={<Home />} />
+                  <Route path="/login" element={<Login />} />
+                  <Route path="/verify-email" element={<VerifyEmail />} />
+                  <Route path="/setup-2fa" element={<Setup2FA />} />
+                  <Route path="/verify-2fa" element={<Verify2FA />} />
+
+                  <Route element={<RequireAuth />}>
+                    <Route element={<Layout />}>
+                      <Route path="/dashboard" element={<Dashboard />} />
+                      <Route path="/traffic-data" element={<TrafficData />} />
+                      <Route path="/controls" element={<Controls />} />
+                      <Route path="/logs" element={<Logs />} />
+                      <Route path="/scanners" element={<Scanners />} />
+                      <Route path="/account" element={<Account />} />
+                      <Route element={<RequireAdmin />}>
+                        <Route path="/junctions" element={<Junctions />} />
+                        <Route path="/users" element={<Users />} />
+                        <Route path="/users/new" element={<CreateUser />} />
+                        <Route path="/users/:userId" element={<UserDetail />} />
+                        <Route path="/audit" element={<AuditLog />} />
+                      </Route>
+                      <Route path="*" element={<NotFound />} />
+                    </Route>
+                  </Route>
+                </Routes>
+              </Suspense>
+            </ErrorBoundary>
+          </BrowserRouter>
+        </FeedbackProvider>
+      </AuthProvider>
     </ThemeProvider>
   );
 }

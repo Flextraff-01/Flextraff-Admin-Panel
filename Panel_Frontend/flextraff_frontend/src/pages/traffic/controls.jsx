@@ -1,225 +1,188 @@
-// src/pages/Controls.jsx
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Banner, Button, Card, Field, JunctionSelect, PageHeader } from "../../components/ui";
+import { useFeedback } from "../../components/ui/Feedback";
+import {
+  AUTO_MAX_RANGE, AUTO_MIN_RANGE, LANES, MANUAL_GREEN_MAX, MANUAL_GREEN_MIN, YELLOW_MAX, YELLOW_MIN,
+} from "../../config";
+import { validateManual } from "../../lib/traffic";
+import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
 import { api } from "../../lib/apiClient";
-import Sidebar from "../../components/layout/Sidebar";
+import { useApi } from "../../lib/useApi";
 
-export default function Controls({ darkMode, toggleDarkMode }) {
-  const [junctions, setJunctions] = useState([]);
-  const [selectedJunction, setSelectedJunction] = useState(null);
+const EXPIRY_OPTIONS = [15, 30, 60, 120, 240, 480, 1440];
 
-  // mode and automatic/manual values (same as your original)
+// Every change goes through /api/v1/controls, which is what the MQTT plan
+// responder reads (F6, I3). Nothing is written to traffic_cycles from here.
+export default function Controls() {
+  const { t } = useTheme();
+  const { toast, confirm } = useFeedback();
+  const { canOperate } = useAuth();
+  const junctions = useApi((signal) => api.listJunctions("summary", "asc", signal), []);
+  const [junctionId, setJunctionId] = useState(null);
+
+  useEffect(() => {
+    if (!junctionId && junctions.data?.length) setJunctionId(junctions.data[0].id);
+  }, [junctions.data, junctionId]);
+
+  const config = useApi(
+    (signal) => (junctionId ? api.getControls(junctionId, signal) : Promise.resolve(null)),
+    [junctionId],
+  );
+
   const [mode, setMode] = useState("automatic");
-  const [autoMinCycle, setAutoMinCycle] = useState(30);
-  const [autoMaxCycle, setAutoMaxCycle] = useState(90);
-  const [manualCycle, setManualCycle] = useState(60);
-  const [greenTimes, setGreenTimes] = useState({ north: 15, south: 15, east: 15, west: 15 });
-  const [error, setError] = useState("");
-  const lanes = ["north", "south", "east", "west"];
-  const [yellowTime, setYellowTime] = useState(5);
-  const labelText = darkMode ? "text-yellow-400" : "text-blue-700";
-  const inputBg = darkMode ? "bg-gray-800" : "bg-gray-100";
-  const inputBorder = darkMode ? "border border-gray-700" : "border border-gray-300";
-  const inputText = darkMode ? "text-white" : "text-gray-900";
-  const inputFocusRing = darkMode ? "focus:ring-yellow-400" : "focus:ring-blue-500";
-  const helperText = darkMode ? "text-yellow-300" : "text-blue-500";
+  const [auto, setAuto] = useState({ min: 15, max: 90 });
+  const [greens, setGreens] = useState([30, 30, 30, 30]);
+  const [yellow, setYellow] = useState(5);
+  const [expiry, setExpiry] = useState(60);
+  const [saving, setSaving] = useState(false);
 
+  // Load the server's state into the form; mode comes from the server, not from cycle rows (F6e)
   useEffect(() => {
-    fetchJunctions();
-  }, []);
-
-  useEffect(() => {
-    if (selectedJunction) loadCycleForJunction(selectedJunction);
-  }, [selectedJunction]);
-
-  async function fetchJunctions() {
-    let data = [];
-    try {
-      data = await api.listJunctions();
-    } catch (err) {
-      console.error(err);
+    const c = config.data;
+    if (!c) return;
+    setMode(c.mode === "manual" ? "manual" : "automatic");
+    setAuto({ min: c.auto_config?.min_time ?? 15, max: c.auto_config?.max_time ?? 90 });
+    if (c.manual_config) {
+      setGreens([1, 2, 3, 4].map((i) => c.manual_config[`lane_${i}_green_time`] ?? 30));
+      setYellow(c.manual_config.yellow_time ?? 5);
+    } else {
+      setYellow(c.auto_config?.yellow_light_duration ?? 5);
     }
-    setJunctions(data);
-    if (data.length) setSelectedJunction(data[0].id);
-  }
+  }, [config.data]);
 
-  async function loadCycleForJunction(junctionId) {
-    // current manual + auto config, as read by the MQTT conductor
-    let config;
-    try {
-      config = await api.getControls(junctionId);
-    } catch (err) {
-      console.error(err);
-      return;
-    }
-    const manual = config?.manual_config;
-    const auto = config?.auto_config;
+  const manualErrors = useMemo(() => validateManual(greens, yellow), [greens, yellow]);
+  const autoError =
+    auto.min < AUTO_MIN_RANGE[0] || auto.min > AUTO_MIN_RANGE[1] ? `Minimum must be ${AUTO_MIN_RANGE.join("–")} s`
+      : auto.max < AUTO_MAX_RANGE[0] || auto.max > AUTO_MAX_RANGE[1] ? `Maximum must be ${AUTO_MAX_RANGE.join("–")} s`
+        : auto.min >= auto.max ? "Minimum must be less than maximum" : null;
+  // Cycle = greens + yellow for every approach, exactly as the backend computes it (I7)
+  const cycleTime = greens.reduce((a, b) => a + (Number(b) || 0), 0) + 4 * (Number(yellow) || 0);
 
-    setMode(manual?.is_manual_mode ? "manual" : "automatic");
-    if (auto?.min_time != null) setAutoMinCycle(auto.min_time);
-    if (auto?.max_time != null) setAutoMaxCycle(auto.max_time);
-
-    if (manual) {
-      const times = {
-        north: manual.lane_1_green_time ?? 0,
-        south: manual.lane_2_green_time ?? 0,
-        east: manual.lane_3_green_time ?? 0,
-        west: manual.lane_4_green_time ?? 0,
-      };
-      setGreenTimes(times);
-      setManualCycle(times.north + times.south + times.east + times.west);
-      setYellowTime(manual.yellow_time ?? 5);
-    }
-  }
-
-  const handleModeChange = (e) => {
-    setMode(e.target.value);
-    setError("");
-  };
-
-  const handleGreenTimeChangeManual = (lane, value) => {
-    let valNum = Number(value);
-    if (valNum < 0) valNum = 0;
-
-    if (lane !== "west") {
-      const newGreenTimes = { ...greenTimes, [lane]: valNum };
-
-      const sumFirstThree = lanes
-        .filter((l) => l !== "west")
-        .reduce((acc, l) => (l === lane ? acc + valNum : acc + greenTimes[l]), 0);
-
-      const availableForLast = manualCycle - sumFirstThree;
-
-      if (availableForLast < 0) {
-        setError("Not sufficient green time available. Please reduce other lanes.");
-        return;
-      }
-
-      newGreenTimes["west"] = availableForLast >= 0 ? availableForLast : 0;
-      setGreenTimes(newGreenTimes);
-      setError("");
-    }
-  };
-
-  const handleSubmit = async (e) => {
+  const save = async (e) => {
     e.preventDefault();
-    if (!selectedJunction) {
-      alert("Select a junction first.");
-      return;
-    }
-
-    if (error) {
-      alert(error);
-      return;
-    }
-
+    if (!junctionId) return;
+    setSaving(true);
     try {
       if (mode === "automatic") {
-        if (autoMinCycle >= autoMaxCycle) {
-          alert("Minimum time must be less than maximum time.");
-          return;
-        }
-        await api.setAutoControls(selectedJunction, {
-          min_lane_time: autoMinCycle,
-          max_lane_time: autoMaxCycle,
-        });
-        alert(`Automatic mode set with Min: ${autoMinCycle}s, Max: ${autoMaxCycle}s`);
+        if (autoError) return;
+        await api.setAutoControls(junctionId, { min_lane_time: auto.min, max_lane_time: auto.max });
+        toast(`Automatic mode: green between ${auto.min} and ${auto.max} s`);
       } else {
-        await api.setManualControls(selectedJunction, {
-          lane_1_green_time: greenTimes.north,
-          lane_2_green_time: greenTimes.south,
-          lane_3_green_time: greenTimes.east,
-          lane_4_green_time: greenTimes.west,
-          yellow_time: yellowTime,
+        if (Object.keys(manualErrors).length) return;
+        const ok = await confirm({
+          title: "Apply manual override?",
+          message: `Fixed greens ${greens.join(" / ")} s with ${yellow} s yellow (cycle ${cycleTime} s) for ${expiry} minutes. The controller applies it at its next phase change.`,
+          confirmLabel: "Apply override",
+          danger: true,
         });
-        alert(`Manual mode set with Cycle: ${manualCycle}s and Greens saved.`);
+        if (!ok) return;
+        await api.setManualControls(junctionId, {
+          lane_1_green_time: greens[0], lane_2_green_time: greens[1],
+          lane_3_green_time: greens[2], lane_4_green_time: greens[3],
+          yellow_time: yellow, expires_in_minutes: expiry,
+        });
+        toast(`Manual override active for ${expiry} minutes`);
       }
-      loadCycleForJunction(selectedJunction);
+      config.reload();
     } catch (err) {
-      console.error(err);
-      alert(`Error saving ${mode} mode: ${err.message}`);
+      toast(err.message, "error"); // supabase-style silent failures are gone: errors reach the user (F6c)
+    } finally {
+      setSaving(false);
     }
   };
 
+  const endOverride = async () => {
+    try {
+      await api.disableManual(junctionId);
+      toast("Manual override ended; back to automatic");
+      config.reload();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const manualActive = config.data?.mode === "manual";
+  const expiresAt = config.data?.manual_config?.expires_at;
+
   return (
-    <div className={`h-screen flex ${darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"} transition-colors duration-300`}>
-      <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
+    <div className="max-w-3xl">
+      <PageHeader title="Signal controls" subtitle="Changes apply at the junction controller's next phase change." />
+      <div className="max-w-sm mb-6">
+        <JunctionSelect junctions={junctions.data || []} value={junctionId} onChange={setJunctionId} />
+      </div>
+      <Banner>{junctions.error || config.error}</Banner>
+      {manualActive && (
+        <Banner kind="warning">
+          Manual override is active{expiresAt ? ` until ${new Date(expiresAt).toLocaleString()}` : ""}.{" "}
+          {canOperate && <button type="button" className="underline" onClick={endOverride}>End it now</button>}
+        </Banner>
+      )}
+      {!canOperate && <Banner kind="warning">Observers can view settings but not change them.</Banner>}
 
-      <main className="flex-1 p-8 overflow-y-auto">
-        <h2 className={`text-3xl font-semibold mb-6 ${labelText}`}>Traffic Light Controls</h2>
+      <form onSubmit={save}>
+        <Card>
+          <fieldset disabled={!canOperate || !junctionId || saving} className="space-y-6">
+            <Field label="Mode">
+              {(props) => (
+                <select {...props} value={mode} onChange={(e) => setMode(e.target.value)}>
+                  <option value="automatic">Automatic (adaptive)</option>
+                  <option value="manual">Manual override</option>
+                </select>
+              )}
+            </Field>
 
-        <div className="mb-6 max-w-xl">
-          <label className={`block mb-2 font-semibold ${labelText}`}>Select Junction</label>
-          <select value={selectedJunction ?? ""} onChange={(e) => setSelectedJunction(Number(e.target.value))} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`}>
-            <option value="">-- select junction --</option>
-            {junctions.map((j) => <option key={j.id} value={j.id}>{j.junction_name}</option>)}
-          </select>
-        </div>
-
-        <form onSubmit={handleSubmit} className="max-w-lg">
-          <div className="mb-6">
-            <label className={`block mb-2 font-semibold ${labelText}`}>Select Mode</label>
-            <select value={mode} onChange={handleModeChange} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`}>
-              <option value="automatic">Automatic</option>
-              <option value="manual">Manual Override</option>
-            </select>
-          </div>
-
-          {mode === "automatic" && (
-            <>
-              <div className="mb-4">
-                <label className={`block mb-1 ${labelText}`}>Minimum Lane Green Time (seconds)</label>
-                <input type="number" min="10" value={autoMinCycle} onChange={(e) => setAutoMinCycle(Number(e.target.value))} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`} required />
+            {mode === "automatic" ? (
+              <div className="grid md:grid-cols-2 gap-4">
+                <Field label="Minimum green per approach (s)" error={autoError && auto.min >= auto.max ? autoError : null}>
+                  {(props) => (
+                    <input {...props} type="number" min={AUTO_MIN_RANGE[0]} max={AUTO_MIN_RANGE[1]} value={auto.min}
+                      onChange={(e) => setAuto((a) => ({ ...a, min: Number(e.target.value) }))} />
+                  )}
+                </Field>
+                <Field label="Maximum green per approach (s)" error={autoError && auto.min < auto.max ? autoError : null}>
+                  {(props) => (
+                    <input {...props} type="number" min={AUTO_MAX_RANGE[0]} max={AUTO_MAX_RANGE[1]} value={auto.max}
+                      onChange={(e) => setAuto((a) => ({ ...a, max: Number(e.target.value) }))} />
+                  )}
+                </Field>
               </div>
-              <div className="mb-4">
-                <label className={`block mb-1 ${labelText}`}>Maximum Lane Green Time (seconds)</label>
-                <input type="number" min={autoMinCycle} value={autoMaxCycle} onChange={(e) => setAutoMaxCycle(Number(e.target.value))} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`} required />
-              </div>
-            </>
-          )}
-
-          {mode === "manual" && (
-            <div className={`space-y-7 border border-gray-700 rounded-lg p-6 ${inputBg} shadow-md`}>
-              <h3 className={`text-xl font-semibold mb-3 border-b border-gray-700 pb-2 ${labelText}`}>Manual Override Settings</h3>
-              <div>
-                <label className={`block mb-2 font-medium ${labelText}`}>Total Cycle Time (seconds)</label>
-                <input type="number" min="10" value={manualCycle} onChange={(e) => {
-                  const val = Number(e.target.value) || 0;
-                  setManualCycle(val);
-                  setError("");
-                  const sumOthers = lanes.filter((l) => l !== "west").reduce((acc, l) => acc + (greenTimes[l] || 0), 0);
-                  if (sumOthers > val) {
-                    setError("Assigned green times exceed total cycle time.");
-                  } else {
-                    setGreenTimes((gt) => ({ ...gt, west: val - sumOthers }));
-                  }
-                }} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`} required />
-                <p className={`text-sm mt-1 ${helperText}`}>Total duration of one complete signal cycle.</p>
-              </div>
-
-              <div>
-                <div className={`mb-2 font-semibold border-b border-gray-700 pb-2 ${labelText}`}>Individual Lane Green Times</div>
-                <div className="grid grid-cols-2 gap-x-6 gap-y-4">
-                  {lanes.slice(0, 3).map((lane) => (
-                    <div key={lane}>
-                      <label className={`block mb-1 capitalize font-medium ${labelText}`}>{lane} Lane</label>
-                      <input type="number" min="5" value={greenTimes[lane]} onChange={(e) => handleGreenTimeChangeManual(lane, e.target.value)} className={`${inputBg} ${inputBorder} ${inputText} w-full p-3 rounded-lg focus:outline-none ${inputFocusRing}`} required />
-                    </div>
+            ) : (
+              <>
+                <div className="grid md:grid-cols-2 gap-4">
+                  {LANES.map((lane, i) => (
+                    <Field key={lane} label={`${lane} green (s)`} error={manualErrors[`lane${i}`]}>
+                      {(props) => (
+                        <input {...props} type="number" min={MANUAL_GREEN_MIN} max={MANUAL_GREEN_MAX} value={greens[i]}
+                          onChange={(e) => setGreens((g) => g.map((v, j) => (j === i ? Number(e.target.value) : v)))} />
+                      )}
+                    </Field>
                   ))}
-                  <div>
-                    <label className="block mb-1 capitalize font-medium text-gray-400">West Lane (auto-filled)</label>
-                    <input type="number" value={greenTimes["west"]} className="w-full p-3 rounded-lg bg-gray-700 border border-gray-500 text-gray-400 cursor-not-allowed" readOnly />
-                    <p className="text-xs text-gray-500 mt-1 italic">Auto-calculated from remaining cycle time.</p>
-                  </div>
+                  <Field label="Yellow per approach (s)" error={manualErrors.yellow}>
+                    {(props) => (
+                      <input {...props} type="number" min={YELLOW_MIN} max={YELLOW_MAX} value={yellow}
+                        onChange={(e) => setYellow(Number(e.target.value))} />
+                    )}
+                  </Field>
+                  <Field label="Override ends after">
+                    {(props) => (
+                      <select {...props} value={expiry} onChange={(e) => setExpiry(Number(e.target.value))}>
+                        {EXPIRY_OPTIONS.map((m) => (
+                          <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? "s" : ""}`}</option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
                 </div>
-                {error && <p className="mt-2 text-red-500 font-semibold">{error}</p>}
-              </div>
-            </div>
-          )}
-
-          <button type="submit" className="bg-yellow-500 hover:bg-yellow-600 text-black font-semibold py-3 px-6 rounded-lg transition mt-4">Save Settings</button>
-        </form>
-
-      </main>
+                <p className={`text-sm ${t.muted}`}>
+                  Total cycle: <strong>{cycleTime} s</strong> (greens + 4 × yellow; the controller adds a short all-red between phases).
+                </p>
+              </>
+            )}
+            <Button type="submit" disabled={!canOperate || saving}>{saving ? "Saving…" : "Save settings"}</Button>
+          </fieldset>
+        </Card>
+      </form>
     </div>
   );
 }

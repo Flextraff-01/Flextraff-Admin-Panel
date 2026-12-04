@@ -1,18 +1,16 @@
 {
-  "name": "flextraff_frontend",
+  "name": "flextraff-admin-panel",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.105.4",
-    "bcryptjs": "^3.0.3",
     "lucide-react": "^0.577.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -30,7 +28,9 @@
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^16.5.0",
     "postcss": "^8.5.33",
+    "prettier": "^3.4.2",
     "tailwindcss": "^3.4.19",
-    "vite": "^7.3.8"
+    "vite": "^7.3.8",
+    "vitest": "^3.2.4"
   }
 }

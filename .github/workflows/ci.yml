@@ -27,20 +27,29 @@ jobs:
 
       - run: npm ci
 
-      # Informational until existing lint errors are cleaned up; flip to blocking later
       - name: Lint
         run: npm run lint
-        continue-on-error: true
+
+      - name: Unit tests
+        run: npm test
 
       # Guard the architecture: the browser must never talk to Supabase directly
-      - name: No direct database access from the browser
+      # or keep tokens in localStorage
+      - name: No direct database access or stored tokens
         run: |
           if grep -rnE "@supabase/|createClient\(|SUPABASE" src; then
             echo "::error::Direct Supabase usage found in the frontend. Add a backend endpoint instead."
             exit 1
           fi
+          if grep -rnE "localStorage\.(setItem|getItem)\(\"(access_token|refresh_token|temp_token|user|auth)\"" src; then
+            echo "::error::Tokens or user data must not be kept in localStorage."
+            exit 1
+          fi
+
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Build
         run: npm run build
         env:
-          VITE_API_BASE: https://flextraff-backend-production-186c.up.railway.app
+          VITE_API_BASE_URL: https://flextraff-backend-production-186c.up.railway.app

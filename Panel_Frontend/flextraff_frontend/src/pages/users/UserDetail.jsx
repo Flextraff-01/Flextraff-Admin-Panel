@@ -1,561 +1,242 @@
-// src/pages/UserDetail.jsx
-import { useState, useEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Plus, Trash2, Save, Key } from "lucide-react";
-import Sidebar from "../../components/layout/Sidebar";
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Banner, Button, Card, Field, PageHeader, RoleBadge, Spinner, StatusBadge } from "../../components/ui";
+import { useFeedback } from "../../components/ui/Feedback";
+import { PASSWORD_MIN } from "../../config";
+import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
+import { api } from "../../lib/apiClient";
+import { useApi } from "../../lib/useApi";
 
-import { api, API_BASE as API_URL } from "../../lib/apiClient";
+// Every risky change asks for confirmation; the backend also refuses demoting
+// or deactivating yourself and the last admin (F20, B10).
+export default function UserDetail() {
+  const { userId } = useParams();
+  const id = Number(userId);
+  const { t } = useTheme();
+  const { toast, confirm } = useFeedback();
+  const { user: me } = useAuth();
+  const user = useApi((signal) => api.getUser(id, signal), [id]);
+  const junctions = useApi((signal) => api.listJunctions("summary", "asc", signal), []);
+  const [form, setForm] = useState(null);
+  const [password, setPassword] = useState({ next: "", confirm: "" });
+  const [pwError, setPwError] = useState(null);
+  const [toAdd, setToAdd] = useState([]);
 
-const ROLES = ["ADMIN", "OPERATOR", "OBSERVER"];
-
-export default function UserDetail({ darkMode, toggleDarkMode }) {
-  const { user_id } = useParams();
-  const navigate = useNavigate();
-
-  const currentUser = JSON.parse(localStorage.getItem("user") || "{}");
-  const isAdmin = currentUser.role === "ADMIN";
-  const token = localStorage.getItem("access_token");
-  const headers = {
-    "Content-Type": "application/json",
-    ...(token && { Authorization: `Bearer ${token}` }),
-  };
-
-  // ── State ─────────────────────────────────────────────────────────────
-  const [user, setUser] = useState(null);
-  const [allJunctions, setAllJunctions] = useState([]);
-  const [userJunctions, setUserJunctions] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  // Edit info
-  const [editForm, setEditForm] = useState({
-    full_name: "",
-    email: "",
-    role: "",
-    is_active: true,
-  });
-  const [editSuccess, setEditSuccess] = useState(null);
-  const [editErr, setEditErr] = useState(null);
-  const [savingInfo, setSavingInfo] = useState(false);
-
-  // Change password
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [pwSuccess, setPwSuccess] = useState(null);
-  const [pwErr, setPwErr] = useState(null);
-  const [savingPw, setSavingPw] = useState(false);
-
-  // Junctions
-  const [junctionSuccess, setJunctionSuccess] = useState(null);
-  const [junctionErr, setJunctionErr] = useState(null);
-  const [adding, setAdding] = useState(false);
-  const [removingId, setRemovingId] = useState(null);
-
-  // ── Style helpers ─────────────────────────────────────────────────────
-  const headerText = darkMode ? "text-yellow-400" : "text-blue-600";
-  const subText = darkMode ? "text-gray-400" : "text-gray-500";
-  const cardBg = darkMode ? "bg-gray-900" : "bg-gray-100";
-  const divider = darkMode ? "border-gray-700" : "border-gray-200";
-  const labelCls = `block text-xs font-semibold uppercase tracking-wide mb-1 ${subText}`;
-  const inputCls = `w-full px-4 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 ${
-    darkMode
-      ? "bg-gray-800 text-gray-200 border border-gray-700 focus:ring-yellow-400"
-      : "bg-white text-gray-900 border focus:ring-blue-500"
-  }`;
-
-  // ── Fetch user ────────────────────────────────────────────────────────
-  const fetchUser = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${API_URL}/api/v1/admin/${user_id}`, {
-        headers,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to fetch user");
-      setUser(data);
-      setEditForm({
-        full_name: data.full_name || "",
-        email: data.email || "",
-        role: data.role || "",
-        is_active: data.is_active,
-      });
-      setUserJunctions(data.junctions?.map((j) => j.junction_id) || []);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // ── Fetch all junctions ───────────────────────────────────────────────
-  const fetchAllJunctions = async () => {
-    try {
-      setAllJunctions(await api.listJunctions());
-    } catch (error) {
-      console.error(error);
-      setAllJunctions([]);
-    }
-  };
-
+  const u = user.data;
   useEffect(() => {
-    fetchUser();
-    fetchAllJunctions();
-  }, [user_id]);
+    if (u) setForm({ full_name: u.full_name, email: u.email || "", role: u.role, is_active: u.is_active });
+  }, [u]);
 
-  // ── Save user info ────────────────────────────────────────────────────
-  const handleSaveInfo = async () => {
-    setSavingInfo(true);
-    setEditSuccess(null);
-    setEditErr(null);
-    try {
-      const res = await fetch(`${API_URL}/api/v1/admin/${user_id}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({
-          full_name: editForm.full_name.trim(),
-          email: editForm.email.trim(),
-          role: editForm.role,
-          is_active: editForm.is_active,
-        }),
+  if (user.loading && !u) return <Spinner />;
+  if (user.error && !u) return <Banner>{user.error}</Banner>;
+  if (!u || !form) return null;
+
+  const isSelf = me?.id === u.id;
+  const names = Object.fromEntries((junctions.data || []).map((j) => [j.id, j.junction_name]));
+  const assigned = u.junctions || [];
+  const unassigned = (junctions.data || []).filter((j) => !assigned.some((a) => a.junction_id === j.id));
+
+  const saveInfo = async () => {
+    const changes = {};
+    if (form.full_name !== u.full_name) changes.full_name = form.full_name.trim();
+    if ((form.email || "") !== (u.email || "")) changes.email = form.email.trim() || null;
+    if (form.role !== u.role) changes.role = form.role;
+    if (form.is_active !== u.is_active) changes.is_active = form.is_active;
+    if (!Object.keys(changes).length) return toast("Nothing changed");
+
+    if (changes.role || changes.is_active === false) {
+      const ok = await confirm({
+        title: "Confirm account change",
+        message: [
+          changes.role && `Role ${u.role} → ${changes.role}.`,
+          changes.is_active === false && "The account will be deactivated.",
+          "All of this user's sessions will be signed out.",
+        ].filter(Boolean).join(" "),
+        confirmLabel: "Apply",
+        danger: true,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to update user");
-      setUser(data);
-      setEditSuccess("User information updated successfully");
-    } catch (err) {
-      setEditErr(err.message);
-    } finally {
-      setSavingInfo(false);
+      if (!ok) return;
     }
-  };
-
-  // ── Change password ───────────────────────────────────────────────────
-  const handleChangePassword = async () => {
-    setPwSuccess(null);
-    setPwErr(null);
-    if (!newPassword.trim()) {
-      setPwErr("Password is required");
-      return;
-    }
-    if (newPassword.length < 8) {
-      setPwErr("Minimum 8 characters");
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setPwErr("Passwords do not match");
-      return;
-    }
-
-    setSavingPw(true);
     try {
-      const res = await fetch(
-        `${API_URL}/api/v1/admin/${user_id}/change-password`,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            user_id: parseInt(user_id),
-            new_password: newPassword,
-          }),
-        },
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to change password");
-      setPwSuccess("Password changed successfully");
-      setNewPassword("");
-      setConfirmPassword("");
+      await api.updateUser(id, changes);
+      toast("User updated");
+      user.reload();
     } catch (err) {
-      setPwErr(err.message);
-    } finally {
-      setSavingPw(false);
+      toast(err.message, "error");
     }
   };
 
-  // ── Add junction ──────────────────────────────────────────────────────
-  const handleAddJunction = async (junctionId) => {
-    setAdding(true);
-    setJunctionSuccess(null);
-    setJunctionErr(null);
+  const resetPassword = async () => {
+    setPwError(null);
+    if (password.next.length < PASSWORD_MIN) return setPwError(`At least ${PASSWORD_MIN} characters`);
+    if (password.next !== password.confirm) return setPwError("Passwords do not match");
+    let adminPassword;
+    if (u.role === "ADMIN" && !isSelf) {
+      adminPassword = await confirm({
+        title: "Reset another admin's password",
+        message: "Confirm with your own password.",
+        confirmLabel: "Reset password",
+        danger: true,
+        input: { label: "Your password", type: "password", required: true, autoComplete: "current-password" },
+      });
+      if (!adminPassword) return;
+    }
     try {
-      const res = await fetch(
-        `${API_URL}/api/v1/admin/users/${user_id}/junctions`,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            user_id: parseInt(user_id),
-            junction_id: junctionId,
-            access_level: "OPERATOR",
-          }),
-        },
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to add junction");
-      setUserJunctions((prev) => [...prev, junctionId]);
-      setJunctionSuccess("Junction added successfully");
+      await api.resetPassword(id, password.next, adminPassword);
+      setPassword({ next: "", confirm: "" });
+      toast("Password reset. The user must choose a new one at next sign-in and was signed out everywhere.");
     } catch (err) {
-      setJunctionErr(err.message);
-    } finally {
-      setAdding(false);
+      setPwError(err.message);
     }
   };
 
-  // ── Remove junction ───────────────────────────────────────────────────
-  const handleRemoveJunction = async (junctionId) => {
-    setRemovingId(junctionId);
-    setJunctionSuccess(null);
-    setJunctionErr(null);
+  const reset2fa = async () => {
+    const ok = await confirm({
+      title: "Reset two-factor authentication?",
+      message: "Use this when the user lost their phone and recovery codes. They will set up 2FA again at next sign-in.",
+      confirmLabel: "Reset 2FA",
+      danger: true,
+    });
+    if (!ok) return;
     try {
-      const res = await fetch(
-        `${API_URL}/api/v1/admin/users/${user_id}/junctions/${junctionId}`,
-        { method: "DELETE", headers },
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to remove junction");
-      setUserJunctions((prev) => prev.filter((id) => id !== junctionId));
-      setJunctionSuccess("Junction removed successfully");
+      await api.reset2fa(id);
+      toast("2FA reset");
+      user.reload();
     } catch (err) {
-      setJunctionErr(err.message);
-    } finally {
-      setRemovingId(null);
+      toast(err.message, "error");
     }
   };
 
-  // ── Helpers ───────────────────────────────────────────────────────────
-  const junctionName = (id) =>
-    allJunctions.find((j) => j.id === id)?.junction_name || `Junction ${id}`;
-
-  const unassignedJunctions = allJunctions.filter(
-    (j) => !userJunctions.includes(j.id),
-  );
-
-  const RoleBadge = ({ role }) => {
-    const colors = {
-      ADMIN: "bg-purple-900 text-purple-300 border border-purple-700",
-      OPERATOR: "bg-blue-900 text-blue-300 border border-blue-700",
-      OBSERVER: "bg-gray-800 text-gray-400 border border-gray-600",
-    };
-    return (
-      <span
-        className={`text-xs px-2 py-0.5 rounded-full font-medium ${colors[role] || colors.OBSERVER}`}
-      >
-        {role}
-      </span>
-    );
+  const revokeSessions = async () => {
+    if (!(await confirm({ title: "Sign this user out everywhere?", message: "All active sessions end now.", confirmLabel: "Sign out", danger: true }))) return;
+    try {
+      await api.revokeSessions(id);
+      toast("All sessions revoked");
+    } catch (err) {
+      toast(err.message, "error");
+    }
   };
 
-  if (loading)
-    return (
-      <div
-        className={`h-screen flex ${darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"}`}
-      >
-        <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-        <main className="flex-1 p-8 flex items-center justify-center">
-          <p className={subText}>Loading user…</p>
-        </main>
-      </div>
-    );
+  const grant = async () => {
+    if (!toAdd.length) return;
+    const level = u.role === "OBSERVER" ? "OBSERVER" : "OPERATOR";
+    try {
+      await api.grantJunctions(id, toAdd, level);
+      setToAdd([]);
+      toast("Access granted");
+      user.reload();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
 
-  if (error)
-    return (
-      <div
-        className={`h-screen flex ${darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"}`}
-      >
-        <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
-        <main className="flex-1 p-8 flex items-center justify-center">
-          <p className="text-red-400">{error}</p>
-        </main>
-      </div>
-    );
+  const revoke = async (junctionId) => {
+    const ok = await confirm({
+      title: `Remove access to ${names[junctionId] || `junction ${junctionId}`}?`,
+      message: "Takes effect on the user's next request.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.revokeJunction(id, junctionId);
+      toast("Access removed");
+      user.reload();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
 
   return (
-    <div
-      className={`h-screen flex ${darkMode ? "bg-gray-950 text-white" : "bg-white text-gray-900"}`}
-    >
-      <Sidebar darkMode={darkMode} toggleDarkMode={toggleDarkMode} />
+    <div className="max-w-3xl space-y-6">
+      <Link to="/users" className={`text-sm ${t.muted} underline`}>← Back to users</Link>
+      <PageHeader
+        title={u.full_name}
+        subtitle={<span className="flex items-center gap-2">@{u.username} <RoleBadge role={u.role} />
+          <StatusBadge ok={u.is_active} label={u.is_active ? "Active" : "Inactive"} /> 2FA {u.is_2fa_enabled ? "on" : "not set up"}</span>}
+      />
 
-      <main className="flex-1 p-8 overflow-y-auto">
-        {/* ── Back + Header ── */}
-        <div className="mb-8">
-          <button
-            onClick={() => navigate("/users")}
-            className={`flex items-center gap-2 text-sm mb-4 ${subText} hover:text-white transition`}
-          >
-            <ArrowLeft size={16} /> Back to Users
-          </button>
-          <h2 className={`text-3xl font-semibold ${headerText}`}>
-            {user.full_name}
-          </h2>
-          <p className={`text-sm mt-1 ${subText}`}>
-            User ID #{user.id} · <RoleBadge role={user.role} />
-          </p>
+      <Card title="Account">
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="Full name">
+            {(p) => <input {...p} value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />}
+          </Field>
+          <Field label="Email">
+            {(p) => <input {...p} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />}
+          </Field>
+          <Field label="Role" hint={isSelf ? "You cannot change your own role" : undefined}>
+            {(p) => (
+              <select {...p} disabled={isSelf} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                <option value="ADMIN">Admin</option>
+                <option value="OPERATOR">Operator</option>
+                <option value="OBSERVER">Observer</option>
+              </select>
+            )}
+          </Field>
+          <Field label="Status" hint={isSelf ? "You cannot deactivate yourself" : undefined}>
+            {(p) => (
+              <select {...p} disabled={isSelf} value={String(form.is_active)} onChange={(e) => setForm({ ...form, is_active: e.target.value === "true" })}>
+                <option value="true">Active</option>
+                <option value="false">Inactive</option>
+              </select>
+            )}
+          </Field>
         </div>
+        <div className="flex flex-wrap justify-end gap-2 mt-5">
+          {!isSelf && <Button variant="ghost" onClick={revokeSessions}>Sign out everywhere</Button>}
+          {!isSelf && u.is_2fa_enabled && <Button variant="ghost" onClick={reset2fa}>Reset 2FA</Button>}
+          <Button variant="blue" onClick={saveInfo}>Save changes</Button>
+        </div>
+      </Card>
 
-        <div className="max-w-3xl space-y-6">
-          {/* ── Card 1: Edit User Info ── */}
-          <div
-            className={`${cardBg} p-6 rounded-2xl shadow-lg border ${divider}`}
-          >
-            <h3
-              className={`text-base font-semibold mb-4 pb-3 border-b ${divider}`}
-            >
-              User Information
-            </h3>
+      <Card title="Reset password">
+        <Banner>{pwError}</Banner>
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="Temporary password">
+            {(p) => <input {...p} type="password" autoComplete="new-password" value={password.next} onChange={(e) => setPassword({ ...password, next: e.target.value })} />}
+          </Field>
+          <Field label="Repeat">
+            {(p) => <input {...p} type="password" autoComplete="new-password" value={password.confirm} onChange={(e) => setPassword({ ...password, confirm: e.target.value })} />}
+          </Field>
+        </div>
+        <p className={`text-xs mt-2 ${t.muted}`}>The user must replace it at next sign-in. Users change their own password from their account page.</p>
+        <div className="flex justify-end mt-4"><Button variant="blue" onClick={resetPassword}>Reset password</Button></div>
+      </Card>
 
-            {editSuccess && (
-              <div className="mb-4 flex items-center gap-3 bg-green-900 border border-green-600 text-green-300 text-sm px-4 py-3 rounded-xl">
-                <span className="font-bold">✓</span>
-                <span>{editSuccess}</span>
-              </div>
-            )}
-            {editErr && (
-              <div className="mb-4 flex items-center gap-3 bg-red-900 border border-red-600 text-red-300 text-sm px-4 py-3 rounded-xl">
-                <span className="font-bold">✕</span>
-                <span>{editErr}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div>
-                <label className={labelCls}>Full Name</label>
-                <input
-                  type="text"
-                  value={editForm.full_name}
-                  onChange={(e) =>
-                    setEditForm((f) => ({ ...f, full_name: e.target.value }))
-                  }
-                  className={inputCls}
-                />
-              </div>
-
-              <div>
-                <label className={labelCls}>Email</label>
-                <input
-                  type="email"
-                  value={editForm.email}
-                  onChange={(e) =>
-                    setEditForm((f) => ({ ...f, email: e.target.value }))
-                  }
-                  className={inputCls}
-                />
-              </div>
-
-              <div>
-                <label className={labelCls}>Role</label>
-                <select
-                  value={editForm.role}
-                  onChange={(e) =>
-                    setEditForm((f) => ({ ...f, role: e.target.value }))
-                  }
-                  className={inputCls}
-                >
-                  {ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className={labelCls}>Account Status</label>
-                <select
-                  value={editForm.is_active}
-                  onChange={(e) =>
-                    setEditForm((f) => ({
-                      ...f,
-                      is_active: e.target.value === "true",
-                    }))
-                  }
-                  className={inputCls}
-                >
-                  <option value="true">Active</option>
-                  <option value="false">Inactive</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex justify-end mt-5">
-              <button
-                onClick={handleSaveInfo}
-                disabled={savingInfo}
-                className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition disabled:opacity-50"
-              >
-                <Save size={14} />
-                {savingInfo ? "Saving…" : "Save Changes"}
-              </button>
-            </div>
-          </div>
-
-          {/* ── Card 2: Change Password ── */}
-          <div
-            className={`${cardBg} p-6 rounded-2xl shadow-lg border ${divider}`}
-          >
-            <h3
-              className={`text-base font-semibold mb-4 pb-3 border-b ${divider} flex items-center gap-2`}
-            >
-              <Key size={16} /> Change Password
-            </h3>
-
-            {pwSuccess && (
-              <div className="mb-4 flex items-center gap-3 bg-green-900 border border-green-600 text-green-300 text-sm px-4 py-3 rounded-xl">
-                <span className="font-bold">✓</span>
-                <span>{pwSuccess}</span>
-              </div>
-            )}
-            {pwErr && (
-              <div className="mb-4 flex items-center gap-3 bg-red-900 border border-red-600 text-red-300 text-sm px-4 py-3 rounded-xl">
-                <span className="font-bold">✕</span>
-                <span>{pwErr}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div>
-                <label className={labelCls}>New Password</label>
-                <input
-                  type="password"
-                  placeholder="Min. 8 characters"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Confirm Password</label>
-                <input
-                  type="password"
-                  placeholder="Repeat password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end mt-5">
-              <button
-                onClick={handleChangePassword}
-                disabled={savingPw}
-                className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition disabled:opacity-50"
-              >
-                <Key size={14} />
-                {savingPw ? "Updating…" : "Update Password"}
-              </button>
-            </div>
-          </div>
-
-          {/* ── Card 3: Manage Junctions ── */}
-          <div
-            className={`${cardBg} p-6 rounded-2xl shadow-lg border ${divider}`}
-          >
-            <div
-              className={`flex items-center justify-between mb-4 pb-3 border-b ${divider}`}
-            >
-              <div>
-                <h3 className="text-base font-semibold">Assigned Junctions</h3>
-                <p className={`text-xs mt-0.5 ${subText}`}>
-                  {userJunctions.length} junction
-                  {userJunctions.length !== 1 ? "s" : ""} assigned
-                </p>
-              </div>
-            </div>
-
-            {junctionSuccess && (
-              <div className="mb-4 flex items-center gap-3 bg-green-900 border border-green-600 text-green-300 text-sm px-4 py-3 rounded-xl">
-                <span className="font-bold">✓</span>
-                <span>{junctionSuccess}</span>
-              </div>
-            )}
-            {junctionErr && (
-              <div className="mb-4 flex items-center gap-3 bg-red-900 border border-red-600 text-red-300 text-sm px-4 py-3 rounded-xl">
-                <span className="font-bold">✕</span>
-                <span>{junctionErr}</span>
-              </div>
-            )}
-
-            {/* Assigned junctions */}
-            {userJunctions.length === 0 ? (
-              <p className={`text-sm ${subText} mb-4`}>
-                No junctions assigned yet.
-              </p>
-            ) : (
-              <div className="space-y-2 mb-6">
-                {userJunctions.map((jId) => (
-                  <div
-                    key={jId}
-                    className={`flex items-center justify-between px-4 py-3 rounded-xl border ${divider} ${darkMode ? "bg-gray-800" : "bg-white"}`}
-                  >
-                    <div>
-                      <span
-                        className={`text-xs font-mono ${darkMode ? "text-yellow-400" : "text-blue-500"}`}
-                      >
-                        JCT-{String(jId).padStart(3, "0")}
-                      </span>
-                      <p className="text-sm font-semibold mt-0.5">
-                        {junctionName(jId)}
-                      </p>
-                    </div>
-                    {isAdmin && (
-                      <button
-                        onClick={() => handleRemoveJunction(jId)}
-                        disabled={removingId === jId}
-                        className="flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 border border-red-800 hover:border-red-600 px-3 py-1.5 rounded-lg transition disabled:opacity-40"
-                      >
-                        <Trash2 size={12} />
-                        {removingId === jId ? "Removing…" : "Remove"}
-                      </button>
-                    )}
-                  </div>
+      {u.role !== "ADMIN" && (
+        <Card title={`Junction access (${assigned.length})`}>
+          {assigned.length === 0 && <p className={`text-sm ${t.muted} mb-4`}>No junctions assigned.</p>}
+          <ul className="space-y-2 mb-6">
+            {assigned.map((a) => (
+              <li key={a.junction_id} className={`flex items-center justify-between px-4 py-3 rounded-xl border ${t.divider}`}>
+                <span>
+                  <span className="font-semibold">{names[a.junction_id] || `Junction ${a.junction_id}`}</span>{" "}
+                  <span className={`text-xs ${t.muted}`}>{a.access_level === "OPERATOR" ? "operate" : "view only"}</span>
+                </span>
+                <Button variant="danger" onClick={() => revoke(a.junction_id)} aria-label={`Remove access to ${names[a.junction_id] || a.junction_id}`}>
+                  Remove
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {unassigned.length > 0 && (
+            <div className={`border-t pt-4 ${t.divider}`}>
+              <fieldset className="grid md:grid-cols-2 gap-2 mb-3">
+                <legend className={`text-xs font-semibold uppercase mb-2 ${t.muted}`}>Add junctions</legend>
+                {unassigned.map((j) => (
+                  <label key={j.id} className="flex items-center gap-2">
+                    <input type="checkbox" checked={toAdd.includes(j.id)}
+                      onChange={() => setToAdd((s) => (s.includes(j.id) ? s.filter((x) => x !== j.id) : [...s, j.id]))} />
+                    {j.junction_name}
+                  </label>
                 ))}
-              </div>
-            )}
-
-            {/* Add junction */}
-            {isAdmin && unassignedJunctions.length > 0 && (
-              <div className={`border-t ${divider} pt-4`}>
-                <p
-                  className={`text-xs font-semibold uppercase tracking-wide mb-3 ${subText}`}
-                >
-                  Add Junction
-                </p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {unassignedJunctions.map((j) => (
-                    <button
-                      key={j.id}
-                      onClick={() => handleAddJunction(j.id)}
-                      disabled={adding}
-                      className={`flex items-center justify-between text-left px-4 py-3 rounded-xl border transition disabled:opacity-40 ${
-                        darkMode
-                          ? "border-gray-700 bg-gray-800 hover:border-yellow-400"
-                          : "border-gray-200 bg-white hover:border-blue-400"
-                      }`}
-                    >
-                      <div>
-                        <span
-                          className={`text-xs font-mono ${darkMode ? "text-yellow-400" : "text-blue-500"}`}
-                        >
-                          JCT-{String(j.id).padStart(3, "0")}
-                        </span>
-                        <p className="text-sm font-semibold mt-0.5">
-                          {j.junction_name}
-                        </p>
-                      </div>
-                      <Plus
-                        size={16}
-                        className={
-                          darkMode ? "text-yellow-400" : "text-blue-500"
-                        }
-                      />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </main>
+              </fieldset>
+              <Button variant="blue" disabled={!toAdd.length} onClick={grant}>Grant access</Button>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

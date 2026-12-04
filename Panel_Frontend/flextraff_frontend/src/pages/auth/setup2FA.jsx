@@ -1,109 +1,92 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom"; 
+import { useNavigate } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { api, loginFlow } from "../../lib/apiClient";
+import AuthShell, { authButton, authInput } from "./AuthShell";
 
-
-import { API_BASE as API_URL } from "../../lib/apiClient";
-
+// Authenticator setup (F14): QR code plus the secret for manual entry, digits-only
+// input, and the one-time recovery codes shown once. Finishing setup signs the
+// user in directly; no second code entry.
 export default function Setup2FA() {
-  const [qrCode, setQrCode] = useState("");
-  const [otp, setOtp] = useState("");
-  const [error, setError] = useState("");
-
   const navigate = useNavigate();
+  const { completeLogin } = useAuth();
+  const [setupToken] = useState(() => loginFlow.get().setupToken);
+  const [qr, setQr] = useState(null);
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [recovery, setRecovery] = useState(null);
+  const [session, setSession] = useState(null);
 
-  const token = localStorage.getItem("temp_token");
-
-  // =========================================
-  // GET QR CODE
-  // =========================================
   useEffect(() => {
-    // Only reachable after the emailed code was verified
-    if (!token) {
-      navigate("/login");
+    if (!setupToken) {
+      navigate("/login", { replace: true });
       return;
     }
-    fetch(`${API_URL}/auth/2fa/setup`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Failed to load QR Code");
-        setQrCode(data.qr_code);
-      })
-      .catch((err) => {
-        setError(`${err.message}. Please sign in again.`);
-      });
-  }, [navigate, token]);
+    api.setup2fa(setupToken).then(setQr).catch((err) => setError(`${err.message}. Please sign in again.`));
+  }, [setupToken, navigate]);
 
-  // =========================================
-  // VERIFY OTP
-  // =========================================
-  const verifyOTP = async () => {
+  const verify = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/auth/2fa/verify`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ code: otp }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Verification failed");
-
-      localStorage.setItem("access_token", data.access_token);
-      localStorage.setItem("refresh_token", data.refresh_token);
-      localStorage.setItem("user", JSON.stringify(data.user));
-      localStorage.setItem("auth", "true");
-      localStorage.removeItem("temp_token");
-      localStorage.removeItem("temp_username");
-      navigate("/dashboard");     
-
+      const data = await api.verify2faSetup(setupToken, code);
+      loginFlow.clear(); // the setup token is single-purpose; drop it now
+      setRecovery(data.recovery_codes);
+      setSession(data);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   };
 
-  return (
-    <div className="min-h-screen bg-gray-950 flex items-center justify-center">
-      <div className="bg-gray-900 p-8 rounded-2xl w-[400px] border border-gray-700">
+  const finish = async () => {
+    const me = await completeLogin(session);
+    navigate(me.must_change_password ? "/account" : "/dashboard", { replace: true });
+  };
 
-        <h1 className="text-2xl font-bold text-yellow-400 mb-6 text-center">
-          Setup Two-Factor Authentication
-        </h1>
-
-        {qrCode && (
-          <img
-            src={qrCode}
-            alt="QR Code"
-            className="w-64 h-64 mx-auto mb-6 bg-white p-2 rounded-lg"
-          />
-        )}
-
-        <p className="text-gray-300 text-sm mb-4 text-center">
-          Scan QR using Google Authenticator
+  if (recovery) {
+    return (
+      <AuthShell title="Save your recovery codes" onSubmit={(e) => { e.preventDefault(); finish(); }}>
+        <p className="text-gray-300 text-sm mb-4">
+          Each code signs you in once if you lose your phone. Store them somewhere safe; they are not shown again.
         </p>
+        <ul className="grid grid-cols-2 gap-2 font-mono text-center mb-6">
+          {recovery.map((c) => <li key={c} className="bg-gray-800 rounded p-2">{c}</li>)}
+        </ul>
+        <button type="submit" className={authButton}>I have saved them — continue</button>
+      </AuthShell>
+    );
+  }
 
-        <input
-          type="text"
-          placeholder="Enter OTP"
-          value={otp}
-          onChange={(e) => setOtp(e.target.value)}
-          className="w-full p-3 rounded-lg bg-gray-800 text-white border border-gray-700 mb-4"
-        />
-
-        {error && (
-          <p className="text-red-400 text-sm mb-4">{error}</p>
-        )}
-
-        <button
-          onClick={verifyOTP}
-          className="w-full bg-yellow-500 hover:bg-yellow-600 text-black font-semibold py-3 rounded-lg"
-        >
-          Verify & Enable 2FA
-        </button>
-
-      </div>
-    </div>
+  return (
+    <AuthShell title="Set up two-factor authentication" onSubmit={verify}>
+      {qr && (
+        <>
+          <img src={qr.qr_code} alt="QR code for your authenticator app" className="w-56 h-56 mx-auto mb-4 bg-white p-2 rounded-lg" />
+          <p className="text-gray-300 text-sm mb-2 text-center">Scan with Google Authenticator, Microsoft Authenticator or similar.</p>
+          <p className="text-gray-400 text-xs mb-6 text-center break-all">
+            Can't scan? Enter this key manually: <span className="font-mono text-gray-200">{qr.secret}</span>
+          </p>
+        </>
+      )}
+      <label htmlFor="totp" className="sr-only">Authenticator code</label>
+      <input
+        id="totp"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        maxLength={6}
+        placeholder="6-digit code from the app"
+        value={code}
+        onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+        className={`${authInput} text-center tracking-[0.3em] mb-4`}
+      />
+      {error && <p role="alert" className="text-red-400 text-sm mb-4">{error}</p>}
+      <button type="submit" disabled={loading || code.length !== 6 || !qr} className={authButton}>
+        {loading ? "Verifying…" : "Verify and enable"}
+      </button>
+    </AuthShell>
   );
 }
