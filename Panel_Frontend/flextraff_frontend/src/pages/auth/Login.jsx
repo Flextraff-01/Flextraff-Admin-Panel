@@ -23,6 +23,15 @@ export default function Login() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Invalid credentials");
 
+    // First login: a code was emailed; verify it before authenticator setup
+    if (data.requires_email_otp) {
+      localStorage.setItem("temp_username", data.username);
+      localStorage.setItem("email_otp_token", data.email_otp_token);
+      localStorage.setItem("email_hint", data.email_hint);
+      navigate("/verify-email");
+      return;
+    }
+
     // 2FA setup required
     if (data.requires_2fa_setup) {
       localStorage.setItem("temp_username", data.username);
