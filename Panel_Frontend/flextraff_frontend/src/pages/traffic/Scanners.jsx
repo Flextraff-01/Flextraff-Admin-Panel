@@ -6,7 +6,7 @@ import { useTheme } from "../../context/ThemeContext";
 import { api } from "../../lib/apiClient";
 import { useApi } from "../../lib/useApi";
 
-// RFID scanners (rfid_scanners, F10) and junction controller heartbeats (E18).
+// RFID scanners (rfid_scanners, F10) and the heartbeats of the Pis, one per approach.
 export default function Scanners() {
   const { t } = useTheme();
   const { toast, confirm } = useFeedback();
@@ -37,30 +37,36 @@ export default function Scanners() {
       <PageHeader title="Scanners and controllers" />
       <Banner>{scanners.error || devices.error}</Banner>
 
-      <Card title="Junction controllers">
+      <Card title="Approach controllers (one Pi per approach)">
         <table className="w-full text-sm">
           <thead className={t.tableHead}>
             <tr>
               <th scope="col" className="p-3 text-left">Junction</th>
+              <th scope="col" className="p-3 text-left">Approach</th>
               <th scope="col" className="p-3 text-left">Device</th>
               <th scope="col" className="p-3 text-left">Status</th>
               <th scope="col" className="p-3 text-left">State</th>
-              <th scope="col" className="p-3 text-left">Readers OK</th>
+              <th scope="col" className="p-3 text-left">Signal</th>
+              <th scope="col" className="p-3 text-left">Reader</th>
+              <th scope="col" className="p-3 text-left">Clock</th>
               <th scope="col" className="p-3 text-left">Last heartbeat</th>
             </tr>
           </thead>
           <tbody>
-            <TableState colSpan={6} loading={devices.loading && !devices.data} empty={!devices.data?.length}
-              emptyText="No controller has reported yet." />
+            <TableState colSpan={9} loading={devices.loading && !devices.data} empty={!devices.data?.length}
+              emptyText="No Pi has reported yet." />
             {(devices.data || []).map((d) => (
-              <tr key={d.junction_id} className={t.row}>
+              <tr key={`${d.junction_id}-${d.approach}`} className={t.row}>
                 <td className="p-3">{d.junction_id}</td>
+                <td className="p-3">{LANES[d.approach - 1] || d.approach}</td>
                 <td className="p-3 font-mono">{d.device_id} {d.firmware_version && `(${d.firmware_version})`}</td>
                 <td className="p-3"><StatusBadge ok={d.online} label={d.online ? "Online" : "Offline"} /></td>
-                <td className={`p-3 ${d.lamp_fault || d.controller_state === "FLASH" ? "text-red-400 font-semibold" : ""}`}>
+                <td className={`p-3 ${d.lamp_fault || ["FAULT", "CLOCK_UNSYNCED"].includes(d.controller_state) ? "text-red-400 font-semibold" : ""}`}>
                   {d.controller_state}{d.lamp_fault ? " · LAMP FAULT" : ""}
                 </td>
-                <td className="p-3">{d.readers_ok ?? "-"}</td>
+                <td className="p-3">{d.signal ?? "-"}</td>
+                <td className="p-3">{d.reader_connected == null ? "-" : d.reader_connected ? "OK" : "Down"}</td>
+                <td className="p-3">{d.clock_synced == null ? "-" : d.clock_synced ? "Synced" : "NOT synced"}</td>
                 <td className="p-3">{d.last_seen ? new Date(d.last_seen).toLocaleString() : "-"}</td>
               </tr>
             ))}

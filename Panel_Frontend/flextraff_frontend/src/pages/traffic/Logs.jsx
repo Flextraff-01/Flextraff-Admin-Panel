@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Banner, Button, Card, Field, JunctionSelect, PageHeader, TableState } from "../../components/ui";
-import { WS_URL } from "../../config";
+import { LANES, WS_URL } from "../../config";
 import { useTheme } from "../../context/ThemeContext";
 import { api } from "../../lib/apiClient";
 import { useApi } from "../../lib/useApi";
@@ -17,12 +17,14 @@ function fromSocket(payload) {
       return { ...base, log_level: "INFO", component: "edge", message: `Queue counts ${JSON.stringify(payload.lane_counts)}` };
     case "calculation_result":
       return { ...base, log_level: "INFO", component: "plan", message: `${payload.mode} plan: green ${payload.green_times.join(" / ")} s, cycle ${payload.cycle_time} s` };
+    case "approach_count":
+      return { ...base, log_level: "INFO", component: "edge", message: `${LANES[payload.approach - 1] || payload.approach} queue ${payload.count ?? "reader down"}` };
     case "device_status":
       return {
         ...base,
-        log_level: payload.lamp_fault || payload.conflict ? "CRITICAL" : payload.online ? "INFO" : "WARNING",
+        log_level: payload.lamp_fault || payload.state === "FAULT" ? "CRITICAL" : payload.online ? "INFO" : "WARNING",
         component: "edge",
-        message: `Controller ${payload.online ? "online" : "offline"} (${payload.state || "?"})`,
+        message: `${LANES[payload.approach - 1] || "Approach " + payload.approach} Pi ${payload.online ? "online" : "offline"} (${payload.state || "?"})`,
       };
     default:
       return { ...base, log_level: payload.log_level || "INFO", component: payload.component || "live", message: payload.message || JSON.stringify(payload) };
